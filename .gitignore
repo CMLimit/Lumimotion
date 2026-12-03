@@ -1,0 +1,59 @@
+# 原版安装包和本地分析资料
+/APK/
+/analysis/
+/HANDOFF-ANALYSIS*.md
+/docs/plans/2026-11-23-alight-motion-gap-analysis.md
+*.apk
+*.apks
+*.xapk
+*.dex
+
+# CMake、Qt 和 Windows 构建产物
+/build/
+/build-*/
+/cmake-build-*/
+/out/
+CMakeCache.txt
+CMakeFiles/
+CMakeUserPresets.json
+compile_commands.json
+*.exe
+*.dll
+*.lib
+*.obj
+*.pdb
+*.ilk
+
+# 本地压测产物，保留测试程序和素材生成脚本
+/stability-test/build/
+/stability-test/build-*/
+/stability-test/qt-addons/
+/stability-test/baseline-check/
+/stability-test/runs/
+/stability-test/media/
+/stability-test/prepare-recovery/
+/stability-test/imports.json
+/stability-test/*-red.txt
+/stability-test/*-green.txt
+/stability-test/*-regression.txt
+/stability-test/matte-*.txt
+/test-result.txt
+/ui-preview.png
+*.log
+
+# 本地工程和导出文件，保留可移植的角色测试工程
+*.luma
+!/test-media/character-face.luma
+!/test-media/character-grouped.luma
+/test-media/timeline-check-export.mp4
+
+# 编辑器、系统和本地环境配置
+/.vs/
+*.user
+*.userprefs
+__pycache__/
+Thumbs.db
+Desktop.ini
+.env
+.env.*
+!.env.example

@@ -1,0 +1,237 @@
+{
+  "format": "luma-motion",
+  "version": 4,
+  "name": "角色图层练习 · 眨眼与口型",
+  "width": 960,
+  "height": 540,
+  "fps": 30,
+  "durationMs": 3000,
+  "layers": [
+    {
+      "id": "head",
+      "name": "头",
+      "type": "ellipse",
+      "x": 420,
+      "y": 270,
+      "width": 334,
+      "height": 314,
+      "color": "#ffe5ae",
+      "visible": true,
+      "strokeWidth": 6,
+      "strokeColor": "#58404b",
+      "assetId": "asset-head"
+    },
+    {
+      "id": "eye-L",
+      "name": "左眼",
+      "type": "ellipse",
+      "x": 356,
+      "y": 239,
+      "width": 37,
+      "height": 58,
+      "color": "#382c42",
+      "visible": true,
+      "strokeWidth": 0,
+      "animation": {
+        "scale": [
+          {
+            "timeMs": 0,
+            "x": 37,
+            "y": 58,
+            "easing": "linear"
+          },
+          {
+            "timeMs": 500,
+            "x": 37,
+            "y": 58,
+            "easing": "linear"
+          },
+          {
+            "timeMs": 600,
+            "x": 45,
+            "y": 6,
+            "easing": "ease-in"
+          },
+          {
+            "timeMs": 800,
+            "x": 37,
+            "y": 58,
+            "easing": "ease-out"
+          },
+          {
+            "timeMs": 2000,
+            "x": 37,
+            "y": 58,
+            "easing": "linear"
+          }
+        ]
+      },
+      "assetId": "asset-eye-L"
+    },
+    {
+      "id": "eye-R",
+      "name": "右眼",
+      "type": "ellipse",
+      "x": 484,
+      "y": 239,
+      "width": 37,
+      "height": 58,
+      "color": "#382c42",
+      "visible": true,
+      "strokeWidth": 0,
+      "animation": {
+        "scale": [
+          {
+            "timeMs": 0,
+            "x": 37,
+            "y": 58,
+            "easing": "linear"
+          },
+          {
+            "timeMs": 500,
+            "x": 37,
+            "y": 58,
+            "easing": "linear"
+          },
+          {
+            "timeMs": 600,
+            "x": 45,
+            "y": 6,
+            "easing": "ease-in"
+          },
+          {
+            "timeMs": 800,
+            "x": 37,
+            "y": 58,
+            "easing": "ease-out"
+          },
+          {
+            "timeMs": 2000,
+            "x": 37,
+            "y": 58,
+            "easing": "linear"
+          }
+        ]
+      },
+      "assetId": "asset-eye-R"
+    },
+    {
+      "id": "mouth",
+      "name": "嘴",
+      "type": "ellipse",
+      "x": 420,
+      "y": 326,
+      "width": 63,
+      "height": 15,
+      "color": "#953f54",
+      "visible": true,
+      "strokeWidth": 0,
+      "animation": {
+        "scale": [
+          {
+            "timeMs": 0,
+            "x": 63,
+            "y": 15,
+            "easing": "linear"
+          },
+          {
+            "timeMs": 500,
+            "x": 48,
+            "y": 49,
+            "easing": "ease-in-out"
+          },
+          {
+            "timeMs": 1000,
+            "x": 67,
+            "y": 12,
+            "easing": "ease-out"
+          },
+          {
+            "timeMs": 1500,
+            "x": 51,
+            "y": 43,
+            "easing": "ease-in-out"
+          },
+          {
+            "timeMs": 2000,
+            "x": 63,
+            "y": 15,
+            "easing": "ease-out"
+          }
+        ]
+      },
+      "positionKeys": [
+        {
+          "timeMs": 0,
+          "x": 420,
+          "y": 326,
+          "easing": "linear"
+        },
+        {
+          "timeMs": 1000,
+          "x": 433,
+          "y": 321,
+          "easing": "bezier:0.25,0.1,0.75,0.9"
+        },
+        {
+          "timeMs": 2000,
+          "x": 420,
+          "y": 326,
+          "easing": "ease-out"
+        }
+      ],
+      "assetId": "asset-mouth"
+    }
+  ],
+  "assets": [
+    {
+      "id": "asset-head",
+      "name": "头",
+      "type": "ellipse",
+      "x": 420,
+      "y": 270,
+      "width": 334,
+      "height": 314,
+      "color": "#ffe5ae",
+      "visible": true,
+      "strokeWidth": 6,
+      "strokeColor": "#58404b"
+    },
+    {
+      "id": "asset-eye-L",
+      "name": "左眼",
+      "type": "ellipse",
+      "x": 356,
+      "y": 239,
+      "width": 37,
+      "height": 58,
+      "color": "#382c42",
+      "visible": true,
+      "strokeWidth": 0
+    },
+    {
+      "id": "asset-eye-R",
+      "name": "右眼",
+      "type": "ellipse",
+      "x": 484,
+      "y": 239,
+      "width": 37,
+      "height": 58,
+      "color": "#382c42",
+      "visible": true,
+      "strokeWidth": 0
+    },
+    {
+      "id": "asset-mouth",
+      "name": "嘴",
+      "type": "ellipse",
+      "x": 420,
+      "y": 326,
+      "width": 63,
+      "height": 15,
+      "color": "#953f54",
+      "visible": true,
+      "strokeWidth": 0
+    }
+  ]
+}
