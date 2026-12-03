@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 512 512">
+  <title>LumiMotion</title>
+  <desc>A mint letter L bends upward toward a gold animation keyframe.</desc>
+  <g transform="translate(-42 -35) scale(1.16)" stroke="#17232c" stroke-width="10" stroke-linejoin="round">
+    <path fill="#8de5ce" d="M137 163 185 135Q196 129 196 142V306H250L300 256 342 298 281 359Q274 366 264 366H148Q132 366 132 350V173Q132 166 137 163Z"/>
+    <path fill="#f1c886" d="M359 197Q365 191 371 197L401 227Q407 233 401 239L371 269Q365 275 359 269L329 239Q323 233 329 227Z"/>
+  </g>
+</svg>

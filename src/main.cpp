@@ -1,4 +1,5 @@
 #include <QGuiApplication>
+#include <QIcon>
 #include "ui/editorengine.h"
 #include <QQmlContext>
 #include <QQuickStyle>
@@ -10,6 +11,7 @@ int main(int argc, char *argv[]) {
     qputenv("QT_MEDIA_BACKEND", "ffmpeg");
     qputenv("QT_FFMPEG_PROTOCOL_WHITELIST", "file");
     QGuiApplication app(argc, argv);
+    app.setWindowIcon(QIcon(QStringLiteral(":/branding/lumimotion-icon-background.png")));
     FocusCommitFilter focusCommitFilter;
     app.installEventFilter(&focusCommitFilter);
     QCoreApplication::setOrganizationName(QStringLiteral("LumiMotion"));

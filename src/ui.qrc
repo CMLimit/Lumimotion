@@ -1,5 +1,6 @@
 <RCC>
   <qresource prefix="/">
+    <file alias="branding/lumimotion-icon-background.png">../assets/branding/lumimotion-icon-background.png</file>
     <file alias="qml/Main.qml">ui/Main.qml</file>
     <file alias="qml/components/ActionButton.qml">ui/components/ActionButton.qml</file>
     <file alias="qml/components/SectionLabel.qml">ui/components/SectionLabel.qml</file>
