@@ -18,7 +18,10 @@ LUMIMOTION 是一款面向 Windows 11 的桌面动画编辑器。你可以直接
 
 ## 下载与运行
 
-如果 [Releases 页面](https://github.com/CMLimit/Lumimotion/releases) 提供了 Windows 预览包，解压整个压缩包，再打开其中的 `lumimotion.exe`。也可以按下文从源码构建。
+通过 [Releases 页面](https://github.com/CMLimit/Lumimotion/releases) 获取 Windows x64 预览包，或按下文从源码构建。
+
+- **安装版 `*-setup.exe`**。运行安装程序，在 Windows 用户账户控制（UAC）提示中授权，安装完成后从开始菜单打开 LumiMotion。可以在 Windows「设置 → 应用 → 已安装的应用」中卸载。
+- **便携版 `*-portable.zip`**。将压缩包完整解压，再打开目录中的 `lumimotion.exe`。
 
 使用音视频素材或导出 MP4 时，请确保 `ffmpeg.exe` 和 `ffprobe.exe` 可通过系统 `PATH` 找到。硬件编码选项取决于本机显卡、驱动和 FFmpeg 构建。
 
