@@ -4,6 +4,8 @@
 
 LUMIMOTION 是一款面向 Windows 11 的桌面动画编辑器。你可以直接绘制矢量图形，也可以导入图片、视频和音频，在时间轴上制作关键帧动画，再加入镜头和视觉效果。它适合制作短动画、Meme 动画和动效片段。
 
+LUMIMOTION 在摄像头、素材平行受游戏《A Dance of Fire and Ice》启发，学习了AE和Alight Motion的经验。在前辈的基础上优化了体验
+
 项目处于开发预览阶段。较长工程和多视频叠层的编辑性能仍在优化。
 
 [Windows 下载](https://github.com/CMLimit/Lumimotion/releases) · [快速上手](#快速上手) · [从源码构建](#构建和测试) · [反馈问题](https://github.com/CMLimit/Lumimotion/issues)
@@ -61,3 +63,7 @@ ctest --test-dir build-release --output-on-failure
 - [测试素材与项目示例](test-media/README.md)
 
 提交问题时，请附上程序版本或提交号、Windows 版本和复现步骤。
+
+## 开发信息
+
+LUMIMOTION 由[CMLimit](https://github.com/CMLimit)使用Codex进行Vibe Coding开发。
