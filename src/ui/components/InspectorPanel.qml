@@ -7,9 +7,14 @@ Rectangle {
     id: panel
     required property var theme
     required property var controller
+    required property var mediaTools
     required property var selectedLayer
+    required property bool hasCanvasSelection
+    required property bool canApplySelectionMask
     signal mediaError()
     signal audioFadesRequested(var layer)
+    signal applySelectionMaskRequested(string clipId)
+    readonly property bool hasSelectionMask: (selectedLayer?.maskPoints?.length ?? 0) > 0
     function openLayerAction(layer, action) {
         if (!layer) return
         controller.selectLayer(layer.id)
@@ -20,7 +25,8 @@ Rectangle {
         } else if (action === "fill" || action === "stroke") {
             colorDialog.targetId = layer.id
             colorDialog.targetProperty = action
-            colorDialog.openColor(action === "fill" ? layer.color : layer.strokeColor, action === "fill" ? "选择填充颜色" : "选择描边颜色")
+            colorDialog.openColor(controller.appearanceColorAtFrame(layer.id, action + "Color", controller.currentFrame),
+                                  action === "fill" ? "选择填充颜色" : "选择描边颜色")
         } else {
             inspectorScroll.contentItem.contentY = 0
             inspectorScroll.forceActiveFocus()
@@ -63,6 +69,38 @@ Rectangle {
             Layout.preferredWidth: 40; Layout.minimumWidth: 40; Layout.minimumHeight: 40
         }
     }
+    component AppearanceColorField: RowLayout {
+        id: field
+        required property string label
+        required property string action
+        required property string buttonName
+        readonly property string trackName: action + "Color"
+        readonly property color sampledColor: {
+            const revision = panel.controller.projectRevision
+            return panel.selectedLayer
+                ? panel.controller.appearanceColorAtFrame(panel.selectedLayer.id, trackName, panel.controller.currentFrame)
+                : "#26313c"
+        }
+        Layout.fillWidth: true
+        Text { text: field.label; color: panel.theme.muted; Layout.fillWidth: true }
+        Button {
+            objectName: field.buttonName
+            implicitWidth: 84; implicitHeight: 32
+            enabled: !!panel.selectedLayer && !panel.selectedLayer.locked
+            Accessible.name: "选择" + field.label
+            background: Rectangle {
+                radius: 4; color: panel.theme.panelDeep
+                Rectangle { anchors.fill: parent; radius: parent.radius; color: field.sampledColor; border.color: panel.theme.stroke }
+            }
+            onClicked: panel.openLayerAction(panel.selectedLayer, field.action)
+        }
+        KeyframeButton {
+            objectName: "inspectorKey-" + field.trackName
+            theme: panel.theme; controller: panel.controller; clip: panel.selectedLayer
+            trackName: field.trackName; trackLabel: field.label
+            Layout.preferredWidth: 40; Layout.minimumWidth: 40; Layout.minimumHeight: 40
+        }
+    }
     Item {
         id: inspectorHeader
         anchors.top: parent.top
@@ -85,8 +123,34 @@ Rectangle {
         ColumnLayout {
         width: parent.width; spacing: 10
         enabled: !panel.selectedLayer || !panel.selectedLayer.locked
-        SectionLabel { theme: panel.theme; text: panel.selectedLayer ? "已选图层" : "项目" }
+        SectionLabel { theme: panel.theme; text: panel.groupSelected ? "组" : panel.selectedLayer ? "片段" : "项目" }
         Text { textFormat: Text.PlainText; text: panel.selectedLayer ? panel.selectedLayer.name : panel.controller.projectName; color: panel.theme.foreground; font.pixelSize: 14; font.bold: true; Layout.fillWidth: true; elide: Text.ElideRight }
+        ColumnLayout {
+            Layout.fillWidth: true
+            visible: !!panel.selectedLayer?.hasArtwork
+            spacing: 4
+            RowLayout {
+                Layout.fillWidth: true
+                Text { text: "选区蒙版"; color: panel.theme.muted; Layout.fillWidth: true }
+                Text {
+                    objectName: "clipMaskStatus"
+                    text: panel.hasSelectionMask ? "已应用" : "未应用"
+                    color: panel.hasSelectionMask ? panel.theme.accent : panel.theme.muted
+                }
+            }
+            ActionButton {
+                objectName: "applySelectionMask"; theme: panel.theme
+                text: panel.hasSelectionMask ? "替换选区蒙版" : "应用选区蒙版"
+                visible: panel.hasCanvasSelection; enabled: panel.canApplySelectionMask
+                Layout.fillWidth: true; outlined: true
+                onClicked: panel.applySelectionMaskRequested(panel.selectedLayer.id)
+            }
+            ActionButton {
+                objectName: "clearClipMask"; theme: panel.theme; text: "移除选区蒙版"
+                visible: panel.hasSelectionMask; Layout.fillWidth: true; outlined: true
+                onClicked: panel.controller.clearLayerMask(panel.selectedLayer.id)
+            }
+        }
         ActionButton {
             objectName: "clipMuteButton"; theme: panel.theme; Layout.fillWidth: true
             visible: !!panel.selectedLayer?.mediaHasAudio
@@ -234,18 +298,28 @@ Rectangle {
         AnimatedField { trackName: "position"; trackLabel: "位置（X、Y）"; label: "位置 Y"; fieldObjectName: "geometryY"; visible: !panel.groupSelected && !!panel.selectedLayer; value: panel.displayedPosition.y; onEdited: value => panel.updateValue("y", value) }
         ColumnLayout {
             Layout.fillWidth: true
-            visible: !panel.groupSelected && !!panel.selectedLayer && panel.controller.hasPositionKeyframe(panel.selectedLayer.id, panel.controller.currentFrame)
+            readonly property string easing: {
+                const revision = panel.controller.projectRevision
+                return !panel.groupSelected && panel.selectedLayer
+                    ? panel.controller.positionKeyEasing(panel.selectedLayer.id, panel.controller.currentFrame) : ""
+            }
+            id: positionEasing
+            visible: easing.length > 0
             Text { text: "到此位置关键帧的缓动"; color: panel.theme.muted; font.pixelSize: 12 }
             ComboBox {
                 objectName: "keyframeEasing"
                 Layout.fillWidth: true
-                property var easingValues: ["linear", "ease-in", "ease-out", "ease-in-out"]
-                model: ["线性", "缓入", "缓出", "缓入缓出"]
-                currentIndex: panel.selectedLayer ? Math.max(0, easingValues.indexOf(panel.controller.positionKeyEasing(panel.selectedLayer.id, panel.controller.currentFrame))) : 0
-                onActivated: index => { if (panel.selectedLayer) panel.controller.setPositionKeyEasing(panel.selectedLayer.id, panel.controller.currentFrame, easingValues[index]) }
+                readonly property var presets: panel.controller.easingPresets()
+                model: presets; textRole: "label"; valueRole: "id"
+                enabled: !!panel.selectedLayer && !panel.selectedLayer.locked
+                currentIndex: presets.findIndex(preset => preset.id === positionEasing.easing)
+                displayText: positionEasing.easing.startsWith("bezier:") || positionEasing.easing.startsWith("bezier-chain:")
+                    ? "自定义贝塞尔" : currentText
+                onActivated: index => panel.controller.setPositionKeyEasing(panel.selectedLayer.id, panel.controller.currentFrame, presets[index].id)
             }
             ActionButton {
                 theme: panel.theme; text: "编辑缓动曲线"; Layout.fillWidth: true
+                enabled: !!panel.selectedLayer && !panel.selectedLayer.locked
                 onClicked: positionCurve.edit(panel.selectedLayer.id, "position", panel.controller.currentFrame)
             }
         }
@@ -312,26 +386,19 @@ Rectangle {
                 Layout.preferredWidth: 40; Layout.minimumWidth: 40; Layout.minimumHeight: 40
             }
         }
-        RowLayout {
-            Layout.fillWidth: true; visible: !panel.groupSelected && !!panel.selectedLayer && !panel.nullSelected && panel.selectedLayer.type !== "camera" && panel.selectedLayer.type !== "image" && panel.selectedLayer.type !== "svg"
-            Text { text: "填充颜色"; color: panel.theme.muted; Layout.fillWidth: true }
-            Button {
-                objectName: "openFillColor"
-                enabled: panel.selectedLayer !== null
-                implicitWidth: 96; implicitHeight: 32
-                background: Rectangle { radius: 4; color: panel.selectedLayer ? panel.selectedLayer.color : "#26313c"; border.color: "#53616a" }
-                onClicked: { colorDialog.targetId = panel.selectedLayer.id; colorDialog.targetProperty = "fill"; colorDialog.openColor(panel.selectedLayer.color, "选择填充颜色") }
-            }
+        AppearanceColorField {
+            label: "填充颜色"; action: "fill"; buttonName: "openFillColor"
+            visible: !!panel.selectedLayer?.hasEditableFill
         }
-        PropertyField { theme: panel.theme; controller: panel.controller; targetId: panel.selectedLayer ? panel.selectedLayer.id : ""; label: "描边粗细"; fieldObjectName: "strokeWidth"; minimum: 0; maximum: 10000; visible: !panel.groupSelected && !!panel.selectedLayer && !panel.nullSelected && panel.selectedLayer.type !== "camera" && panel.selectedLayer.type !== "image" && panel.selectedLayer.type !== "svg" && panel.selectedLayer.type !== "text"; value: panel.selectedLayer ? panel.selectedLayer.strokeWidth : 0; onEdited: value => { if (panel.selectedLayer) panel.controller.setLayerStroke(panel.selectedLayer.id, panel.selectedLayer.strokeColor, value) } }
-        RowLayout {
-            Layout.fillWidth: true; visible: !panel.groupSelected && !!panel.selectedLayer && !panel.nullSelected && panel.selectedLayer.type !== "camera" && panel.selectedLayer.type !== "image" && panel.selectedLayer.type !== "svg" && panel.selectedLayer.type !== "text"
-            Text { text: "描边颜色"; color: panel.theme.muted; Layout.fillWidth: true }
-            Button {
-                objectName: "openStrokeColor"; implicitWidth: 96; implicitHeight: 32
-                background: Rectangle { radius: 4; color: panel.selectedLayer ? panel.selectedLayer.strokeColor : "#26313c"; border.color: "#53616a" }
-                onClicked: { colorDialog.targetId = panel.selectedLayer.id; colorDialog.targetProperty = "stroke"; colorDialog.openColor(panel.selectedLayer.strokeColor, "选择描边颜色") }
-            }
+        AppearanceColorField {
+            label: "描边颜色"; action: "stroke"; buttonName: "openStrokeColor"
+            visible: !!panel.selectedLayer?.hasEditableStroke
+        }
+        AnimatedField {
+            trackName: "strokeWidth"; label: "描边粗细"; fieldObjectName: "strokeWidth"
+            minimum: 0; maximum: 10000; visible: !!panel.selectedLayer?.hasEditableStroke
+            value: panel.animatedValue("strokeWidth", 0)
+            onEdited: value => { if (panel.selectedLayer) panel.controller.setLayerStrokeWidth(panel.selectedLayer.id, value) }
         }
         Text { text: "原始素材未找到，请重新关联"; color: "#eac894"; wrapMode: Text.Wrap; Layout.fillWidth: true; visible: !!panel.selectedLayer?.missing }
         ActionButton {
@@ -381,14 +448,11 @@ Rectangle {
         id: colorDialog; theme: panel.theme; parent: Overlay.overlay; anchors.centerIn: parent
         property string targetId: ""
         property string targetProperty: ""
+        showAlpha: targetProperty === "fill" || targetProperty === "stroke"
         onColorChosen: color => {
             if (targetProperty === "fill") panel.controller.setLayerColor(targetId, color)
             else if (targetProperty === "fog") panel.controller.setFogColor(targetId, color)
-            else {
-                const layers = panel.controller.layers
-                for (let i = 0; i < layers.length; ++i)
-                    if (layers[i].id === targetId) { panel.controller.setLayerStroke(targetId, color, layers[i].strokeWidth); break }
-            }
+            else if (targetProperty === "stroke") panel.controller.setLayerStrokeColor(targetId, color)
         }
     }
     FileDialog {
@@ -396,9 +460,9 @@ Rectangle {
         title: "选择要关联的素材"; fileMode: FileDialog.OpenFile
         nameFilters: [media ? "音视频 (*.mp4 *.mov *.m4a *.mp3 *.wav)" : "图片及 SVG (*.png *.jpg *.jpeg *.bmp *.webp *.svg)", "所有文件 (*)"]
         onAccepted: {
-            const accepted = media ? panel.controller.relinkMedia(targetId, selectedFile, false)
-                                   : panel.controller.relinkImage(targetId, selectedFile)
-            if (!accepted) panel.mediaError()
+            const id = targetId, file = selectedFile
+            if (media) panel.mediaTools.requireTools(() => { if (!panel.controller.relinkMedia(id, file, false)) panel.mediaError() })
+            else if (!panel.controller.relinkImage(id, file)) panel.mediaError()
         }
     }
 }

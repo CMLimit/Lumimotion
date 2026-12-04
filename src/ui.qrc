@@ -32,9 +32,11 @@
     <file alias="qml/components/TimelineBeatMarkers.qml">ui/components/TimelineBeatMarkers.qml</file>
     <file alias="qml/components/KeyframeSelection.qml">ui/components/KeyframeSelection.qml</file>
     <file alias="qml/components/KeyframeTrack.qml">ui/components/KeyframeTrack.qml</file>
+    <file alias="qml/components/KeyframeCurve.qml">ui/components/KeyframeCurve.qml</file>
     <file alias="qml/components/KeyframeButton.qml">ui/components/KeyframeButton.qml</file>
     <file alias="qml/components/EasingDialog.qml">ui/components/EasingDialog.qml</file>
     <file alias="qml/components/ExportDialog.qml">ui/components/ExportDialog.qml</file>
+    <file alias="qml/components/MediaToolsDialog.qml">ui/components/MediaToolsDialog.qml</file>
     <file alias="qml/components/WindowDialogs.qml">ui/components/WindowDialogs.qml</file>
     <file alias="qml/components/ProjectSettingsDialog.qml">ui/components/ProjectSettingsDialog.qml</file>
     <file alias="qml/components/Theme.qml">ui/components/Theme.qml</file>
@@ -44,6 +46,7 @@
     <file alias="qml/components/EditorShortcuts.qml">ui/components/EditorShortcuts.qml</file>
     <file alias="qml/components/LayerCompositeEffect.qml">ui/components/LayerCompositeEffect.qml</file>
     <file alias="qml/components/LayerCompositor.qml">ui/components/LayerCompositor.qml</file>
+    <file alias="qml/components/CameraArtworkEffect.qml">ui/components/CameraArtworkEffect.qml</file>
     <file alias="qml/components/LayerCompositingControls.qml">ui/components/LayerCompositingControls.qml</file>
     <file alias="qml/components/PathGuideControls.qml">ui/components/PathGuideControls.qml</file>
     <file alias="qml/components/AudioFadeDialog.qml">ui/components/AudioFadeDialog.qml</file>

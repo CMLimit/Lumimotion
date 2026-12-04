@@ -2,7 +2,6 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Shapes
-import QtQuick.Effects
 import LumiMotion.Native 1.0
 
 Rectangle {
@@ -16,14 +15,19 @@ Rectangle {
     property alias outputCanvas: canvas
     function endEraser() { drawingOverlay.endEraser() }
     function clearSelection() { selectionOverlay.clearSelection() }
+    readonly property bool canEditBitmapSelection: selectionOverlay.canEditPixels
+    function deleteBitmapSelection() { selectionOverlay.deletePixels() }
     function selectCanvas() { selectionOverlay.selectCanvas() }
     function fitCanvas() { previewArea.fit() }
     function zoomCanvas(steps) { previewArea.zoomBy(steps) }
-    readonly property bool canApplySelectionMask: selectionOverlay.selection !== null
-        && !!selectedLayer && !selectedLayer.locked && !["camera", "group", "null"].includes(selectedLayer.type)
-    function applySelectionMask() {
-        if (canApplySelectionMask)
-            controller.setLayerMask(controller.selectedId, selectionOverlay.canvasPoints(controller.projectWidth, controller.projectHeight))
+    readonly property bool canApplySelectionMask: {
+        if (!hasCanvasSelection || !selectedLayer?.hasArtwork || selectedLayer.locked) return false
+        const revision = controller.projectRevision, frame = controller.currentFrame
+        return !!controller.projectedLayer(selectedLayer.id, frame).visible
+    }
+    function applySelectionMask(id = controller.selectedId) {
+        if (hasCanvasSelection && id)
+            controller.setLayerMask(id, selectionOverlay.canvasPoints(controller.projectWidth, controller.projectHeight))
     }
     signal moveToolRequested()
     signal mediaError()
@@ -34,7 +38,7 @@ Rectangle {
     property int selectedPoint: 0
     function runLayerAction(id, action) {
         controller.selectLayer(id)
-        if (action === "mask") applySelectionMask()
+        if (action === "mask") applySelectionMask(id)
         else if (action === "anchors") {
             if (activeTool !== "move") moveToolRequested()
             pathEditingId = pathEditingId === id ? "" : id
@@ -88,7 +92,6 @@ Rectangle {
                     text: "请选择可编辑的画笔图层"
                     color: panel.theme.muted
                 }
-                ActionButton { objectName: "applySelectionMask"; theme: panel.theme; text: "应用选区蒙版"; visible: selectionOverlay.selection !== null; enabled: panel.canApplySelectionMask; onClicked: panel.applySelectionMask(); ToolTip.visible: hovered; ToolTip.text: "应用选区蒙版（Ctrl+Shift+N）" }
                 ActionButton { theme: panel.theme; text: "取消选区"; visible: selectionOverlay.selection !== null; onClicked: selectionOverlay.clearSelection() }
                 Text { text: panel.eraserActive ? "橡皮大小" : "画笔大小"; visible: panel.activeTool === "brush" || panel.eraserActive; color: panel.theme.muted }
                 SpinBox { visible: panel.activeTool === "brush" || panel.eraserActive; from: 1; to: 500; value: panel.controller.brushWidth; editable: true; onValueModified: panel.controller.brushWidth = value }
@@ -201,6 +204,7 @@ Rectangle {
                     StyledMenuItem { theme: panel.theme; text: "导入素材…"; onTriggered: panel.importRequested() }
                     StyledMenuItem { theme: panel.theme; text: "全选画布"; onTriggered: panel.selectCanvas() }
                     StyledMenuItem { theme: panel.theme; text: "取消选区"; enabled: panel.hasCanvasSelection; onTriggered: panel.clearSelection() }
+                    StyledMenuItem { theme: panel.theme; text: "删除选区内像素"; shown: panel.canEditBitmapSelection; onTriggered: panel.deleteBitmapSelection() }
                     StyledMenuItem { theme: panel.theme; text: "适应窗口"; onTriggered: panel.fitCanvas() }
                     StyledMenuItem { theme: panel.theme; text: "放大画布"; onTriggered: panel.zoomCanvas(1) }
                     StyledMenuItem { theme: panel.theme; text: "缩小画布"; onTriggered: panel.zoomCanvas(-1) }
@@ -223,6 +227,44 @@ Rectangle {
                         readonly property int matteMode: !panel.shaderMaskSupported || !modelData.matteId ? 0 : modelData.matteInverted ? 2 : 1
                         readonly property bool advancedBlend: panel.shaderMaskSupported && !matteSource && modelData.blendMode !== 0
                         readonly property var effectValues: projection.layerEffects ?? []
+                        readonly property color fillColor: projection.fillColor ?? modelData.color
+                        readonly property color strokeColor: projection.strokeColor ?? modelData.strokeColor
+                        readonly property real strokeWidth: projection.strokeWidth ?? modelData.strokeWidth
+                        readonly property var bitmapDraft: !panel.exporting && selectionOverlay.bitmapDraft?.id === modelData.id
+                            ? selectionOverlay.bitmapDraft : null
+                        readonly property rect bitmapBounds: modelData.bitmapBounds
+                        readonly property rect floatingBounds: {
+                            if (!bitmapDraft) return Qt.rect(0, 0, 0, 0)
+                            const draft = bitmapDraft, dx = selectionOverlay.canvasDelta.x, dy = selectionOverlay.canvasDelta.y
+                            return Qt.rect(draft.bounds.x + draft.deltaX.x * dx + draft.deltaY.x * dy,
+                                           draft.bounds.y + draft.deltaX.y * dx + draft.deltaY.y * dy,
+                                           draft.bounds.width, draft.bounds.height)
+                        }
+                        readonly property rect pathBounds: {
+                            if (modelData.type !== "path") return Qt.rect(0, 0, 1, 1)
+                            let left = 0, top = 0, right = 1, bottom = 1
+                            for (const p of previewPoints ?? modelData.pathPoints) {
+                                left = Math.min(left, p.x, p.x + p.inX, p.x + p.outX)
+                                top = Math.min(top, p.y, p.y + p.inY, p.y + p.outY)
+                                right = Math.max(right, p.x, p.x + p.inX, p.x + p.outX)
+                                bottom = Math.max(bottom, p.y, p.y + p.inY, p.y + p.outY)
+                            }
+                            return Qt.rect(left, top, right - left, bottom - top)
+                        }
+                        readonly property rect paintRect: {
+                            if (modelData.type === "bitmap") {
+                                const b = bitmapBounds, f = bitmapDraft ? floatingBounds : b
+                                const left = Math.floor(Math.min(0, b.x, f.x) * width)
+                                const top = Math.floor(Math.min(0, b.y, f.y) * height)
+                                return Qt.rect(left, top, Math.ceil(Math.max(1, b.x + b.width, f.x + f.width) * width) - left,
+                                               Math.ceil(Math.max(1, b.y + b.height, f.y + f.height) * height) - top)
+                            }
+                            const outlineOutside = ["ellipse", "polygon", "path"].includes(modelData.type)
+                            const padding = outlineOutside && strokeWidth > 0
+                                ? Math.ceil(strokeWidth * canvas.scaleFactor * depthScale / 2) + 1 : 0
+                            return Qt.rect(pathBounds.x * width - padding, pathBounds.y * height - padding,
+                                           pathBounds.width * width + 2 * padding, pathBounds.height * height + 2 * padding)
+                        }
                         readonly property bool needsTexture: !retired && (matteSource || matteMode !== 0 || advancedBlend)
                         readonly property var destination: compositor.destination(index)
                         readonly property alias sourceTexture: sourceTexture
@@ -294,31 +336,26 @@ Rectangle {
                         Item {
                             id: effectInput
                             anchors.fill: parent
-                        Item {
+                        CameraArtworkEffect {
                         id: artwork
                         opacity: shape.projection.opacity ?? 1
                         anchors.fill: parent
-                        readonly property bool shaderMask: !shape.modelData.clippedBrush && shape.modelData.maskPoints.length > 0
+                        shaderMask: !shape.modelData.clippedBrush && shape.modelData.maskPoints.length > 0
+                        contentRect: shape.paintRect
                         visible: !shaderMask || panel.shaderMaskSupported
-                        readonly property real blurAmount: Math.min(1, (shape.projection.blur ?? 0) * canvas.scaleFactor / 32)
-                        readonly property real fogAmount: shape.projection.fog ?? 0
-                        layer.enabled: panel.shaderMaskSupported && (shaderMask || blurAmount > 0 || fogAmount > 0)
-                        layer.effect: MultiEffect {
-                            maskEnabled: artwork.shaderMask
-                            maskSource: maskTexture
-                            blurEnabled: artwork.blurAmount > 0
-                            blurMax: 32
-                            blur: artwork.blurAmount
-                            colorization: artwork.fogAmount
-                            colorizationColor: shape.projection.fogColor ?? "white"
-                            brightness: artwork.fogAmount * 0.25
-                        }
+                        accelerated: panel.shaderMaskSupported
+                        exporting: panel.exporting
+                        renderable: !shape.retired && shape.projection.visible === true
+                        blurRadius: Math.min(32, (shape.projection.blur ?? 0) * canvas.scaleFactor)
+                        fogAmount: shape.projection.fog ?? 0
+                        fogColor: shape.projection.fogColor ?? "white"
+                        maskSource: maskTexture
                         Rectangle {
                             anchors.fill: parent
                             visible: shape.modelData.type === "rectangle" || (!panel.exporting && shape.modelData.missing)
-                            color: shape.modelData.missing ? "#364450" : shape.modelData.color
-                            border.width: shape.modelData.type === "rectangle" ? shape.modelData.strokeWidth * canvas.scaleFactor * shape.depthScale : 0
-                            border.color: shape.modelData.strokeColor
+                            color: shape.modelData.missing ? "#364450" : shape.fillColor
+                            border.width: shape.modelData.type === "rectangle" ? shape.strokeWidth * canvas.scaleFactor * shape.depthScale : 0
+                            border.color: shape.strokeColor
                         }
                         Text {
                             objectName: "maskFallbackMessage"
@@ -330,9 +367,9 @@ Rectangle {
                             anchors.fill: parent
                             visible: shape.modelData.type === "ellipse"
                             ShapePath {
-                                fillColor: shape.modelData.color
-                                strokeColor: shape.modelData.strokeColor
-                                strokeWidth: shape.modelData.strokeWidth > 0 ? shape.modelData.strokeWidth * canvas.scaleFactor * shape.depthScale : -1
+                                fillColor: shape.fillColor
+                                strokeColor: shape.strokeColor
+                                strokeWidth: shape.strokeWidth > 0 ? shape.strokeWidth * canvas.scaleFactor * shape.depthScale : -1
                                 PathAngleArc {
                                     centerX: shape.width / 2; centerY: shape.height / 2
                                     radiusX: shape.width / 2; radiusY: shape.height / 2
@@ -343,11 +380,11 @@ Rectangle {
                         VectorArtwork {
                             anchors.fill: parent
                             visible: shape.modelData.type === "polygon" || shape.modelData.type === "path"
-                            type: shape.modelData.type; fill: shape.modelData.color
+                            type: shape.modelData.type; fill: shape.fillColor
                             selected: !panel.exporting && shape.modelData.id === panel.controller.selectedId
                             closed: shape.modelData.pathClosed
-                            stroke: shape.modelData.strokeColor
-                            strokeWidth: shape.modelData.strokeWidth * canvas.scaleFactor * shape.depthScale
+                            stroke: shape.strokeColor
+                            strokeWidth: shape.strokeWidth * canvas.scaleFactor * shape.depthScale
                             sides: shape.modelData.polygonSides
                             points: shape.previewPoints || shape.modelData.pathPoints
                             drawProgress: shape.projection.drawProgress ?? 100
@@ -367,6 +404,24 @@ Rectangle {
                             sourceSize.width: shape.modelData.type === "svg" ? Math.min(8192, Math.ceil(shape.modelData.width)) : 0
                             sourceSize.height: shape.modelData.type === "svg" ? Math.min(8192, Math.ceil(shape.modelData.height)) : 0
                             asynchronous: true; fillMode: Image.Stretch; smooth: true
+                        }
+                        Loader {
+                            active: shape.modelData.type === "bitmap"
+                            x: shape.bitmapBounds.x * shape.width; y: shape.bitmapBounds.y * shape.height
+                            width: shape.bitmapBounds.width * shape.width; height: shape.bitmapBounds.height * shape.height
+                            sourceComponent: RenderedMedia {
+                                image: {
+                                    const version = shape.modelData.bitmapId
+                                    return shape.bitmapDraft ? panel.controller.bitmapSelectionPreviewImage(false)
+                                                             : panel.controller.bitmapImage(shape.modelData.id)
+                                }
+                            }
+                        }
+                        Loader {
+                            active: !!shape.bitmapDraft
+                            x: shape.floatingBounds.x * shape.width; y: shape.floatingBounds.y * shape.height
+                            width: shape.floatingBounds.width * shape.width; height: shape.floatingBounds.height * shape.height
+                            sourceComponent: RenderedMedia { image: panel.controller.bitmapSelectionPreviewImage(true) }
                         }
                         Loader {
                             anchors.fill: parent
@@ -389,7 +444,7 @@ Rectangle {
                         Text {
                             anchors.fill: parent; visible: shape.modelData.type === "text"
                             objectName: "canvasArtworkText"
-                            textFormat: Text.PlainText; text: shape.modelData.text; color: shape.modelData.color; wrapMode: Text.Wrap
+                            textFormat: Text.PlainText; text: shape.modelData.text; color: shape.fillColor; wrapMode: Text.Wrap
                             font.pixelSize: Math.max(1, shape.modelData.fontSize * canvas.scaleFactor * shape.depthScale)
                         }
                         Text {
@@ -410,13 +465,21 @@ Rectangle {
                             }
                             ShapePath { fillColor: "white"; strokeWidth: -1; PathSvg { path: maskVector.outline() } }
                         }
-                        ShaderEffectSource { id: maskTexture; anchors.fill: parent; sourceItem: artwork.shaderMask && panel.shaderMaskSupported ? maskVector : null; hideSource: true; live: artwork.shaderMask; visible: false }
+                        ShaderEffectSource {
+                            id: maskTexture
+                            anchors.fill: parent
+                            sourceItem: artwork.shaderMask && panel.shaderMaskSupported ? maskVector : null
+                            sourceRect: artwork.contentRect
+                            textureSize: artwork.samplingScale < 1 ? artwork.samplingSize : Qt.size(0, 0)
+                            hideSource: true; live: artwork.shaderMask; visible: false
+                        }
                         }
                         Loader {
                             anchors.fill: parent
                             active: panel.shaderMaskSupported && shape.effectValues.some(effect => effect.mode !== 4 || (effect.extent ?? 0) > 0)
                             sourceComponent: LayerEffectStack {
                                 sourceItem: effectInput
+                                contentRect: shape.paintRect
                                 effects: shape.effectValues
                                 pixelScale: canvas.scaleFactor * shape.depthScale
                                 canvasScale: canvas.scaleFactor
@@ -667,7 +730,13 @@ Rectangle {
                         onCanceled: finish()
                     }
                 }
-                SelectionOverlay { id: selectionOverlay; anchors.fill: parent; opacity: panel.exporting || panel.activeTool === "eyedropper" ? 0 : 1; tool: panel.activeTool; viewZoom: previewArea.zoom }
+                SelectionOverlay {
+                    id: selectionOverlay
+                    anchors.fill: parent
+                    enabled: !panel.exporting
+                    opacity: panel.exporting || panel.activeTool === "eyedropper" ? 0 : 1
+                    tool: panel.activeTool; viewZoom: previewArea.zoom; controller: panel.controller
+                }
                 DropArea {
                     id: canvasDrop
                     objectName: "canvasAssetDrop"

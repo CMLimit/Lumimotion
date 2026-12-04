@@ -1,4 +1,5 @@
 #include "layereffects.h"
+#include "easingcurve.h"
 #include "positiontrack.h"
 
 #include <algorithm>
@@ -25,7 +26,7 @@ constexpr Definition definitions[] = {{"gaussianBlur", "高斯模糊", GaussianB
                                       {"autoShake", "自动抖动", AutoShake, shake, true},
                                       {"waveWarp", "波浪变形", WaveWarp, wave, true}};
 
-double rateArea(const QVector<PositionKeyframe> &keys, double begin, double end) {
+double rateArea(const QVector<PositionKeyframe> &keys, const Parameter &parameter, double begin, double end) {
     const double sign = end < begin ? -1. : 1.;
     if (sign < 0) std::swap(begin, end);
     if (end <= keys.first().timeMs) return sign * (end - begin) * keys.first().position.x();
@@ -42,21 +43,44 @@ double rateArea(const QVector<PositionKeyframe> &keys, double begin, double end)
     for (; begin < end && next != keys.cend(); ++next) {
         const auto &previous = *(next - 1);
         const double to = qMin(end, next->timeMs);
-        const double half = (to - begin) / 2;
-        const double midpoint = begin + half;
         const double span = next->timeMs - previous.timeMs;
         const double base = previous.position.x();
         const double change = next->position.x() - base;
-        double average = 0;
-        if (next->easing == "linear") {
-            average = 2 * ((midpoint - previous.timeMs) / span);
-        } else if (change != 0) {
-            for (int sample = 0; sample < 4; ++sample) {
-                const double ratio = (midpoint + nodes[sample] * half - previous.timeMs) / span;
-                average += weights[sample] * PositionTrack::easedProgress(next->easing, ratio);
+        if (change == 0 || next->easing == "linear") {
+            const double ratio = ((begin + to) / 2 - previous.timeMs) / span;
+            area += (base + change * ratio) * (to - begin);
+        } else {
+            const auto integrate = [&](double left, double right) {
+                const double half = (right - left) / 2;
+                const double midpoint = left + half;
+                for (int sample = 0; sample < 4; ++sample) {
+                    const double ratio = (midpoint + nodes[sample] * half - previous.timeMs) / span;
+                    const double rate = base + change * PositionTrack::easedProgress(next->easing, ratio);
+                    area += weights[sample] * qBound(parameter.minimum, rate, parameter.maximum) * half;
+                }
+            };
+            if (next->easing.startsWith(QLatin1String("bezier-chain:"))) {
+                // Integrate each cubic separately to preserve short sections and abrupt tangent changes.
+                double left = begin;
+                for (const auto &segment : EasingCurve::decoded(next->easing)) {
+                    const double boundary = previous.timeMs + segment[2].x() * span;
+                    if (boundary <= left) continue;
+                    if (boundary >= to) break;
+                    integrate(left, boundary);
+                    left = boundary;
+                }
+                integrate(left, to);
+            } else {
+                const bool oscillating = next->easing.startsWith(QLatin1String("elastic-"))
+                    || next->easing.startsWith(QLatin1String("bounce-"));
+                const int intervals = oscillating ? 8 : 1;
+                for (int i = 0; i < intervals; ++i) {
+                    const double from = std::lerp(begin, to, double(i) / intervals);
+                    const double until = std::lerp(begin, to, double(i + 1) / intervals);
+                    integrate(from, until);
+                }
             }
         }
-        area += (2 * base + change * average) * half;
         begin = to;
     }
     if (begin < end) area += (end - begin) * keys.last().position.x();
@@ -66,9 +90,10 @@ double rateArea(const QVector<PositionKeyframe> &keys, double begin, double end)
 double phaseAt(const Layer &layer, const LayerEffect &effect, const Definition &type, double timeMs) {
     constexpr int rateSlot = 2;
     const double origin = double(effect.timeOriginMs.value_or(layer.startMs));
-    const auto keys = layer.animation.constFind(propertyName(effect.id, type.parameters[rateSlot].name));
+    const auto &parameter = type.parameters[rateSlot];
+    const auto keys = layer.animation.constFind(propertyName(effect.id, parameter.name));
     const double area = keys == layer.animation.cend() || keys->isEmpty()
-        ? (timeMs - origin) * effect.values[rateSlot] : rateArea(*keys, origin, timeMs);
+        ? (timeMs - origin) * effect.values[rateSlot] : rateArea(*keys, parameter, origin, timeMs);
     return area / 1000;
 }
 

@@ -2,6 +2,7 @@
 #include "core/stagedoutput.h"
 #include "core/editorcontroller.h"
 #include "core/mediasource.h"
+#include "core/mediatools.h"
 #include "core/positiontrack.h"
 #include <QDir>
 #include <QElapsedTimer>
@@ -12,7 +13,6 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QSaveFile>
-#include <QStandardPaths>
 #include <QTimer>
 #include <QtConcurrentRun>
 #include <QtEndian>
@@ -266,11 +266,11 @@ void VideoExporter::beginCapture(QQuickItem *canvas, const QString &destination,
 
 bool VideoExporter::start(QQuickItem *canvas, const QUrl &file, int width, int height, int fps, int quality, const QString &mode) {
     if (m_busy) return false;
-    const auto ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+    const auto ffmpeg = MediaTools::executable(QStringLiteral("ffmpeg"));
     if (!canvas || !file.isLocalFile() || width < 2 || height < 2 || width > 4096 || height > 4096
         || width % 2 || height % 2 || fps < 1 || fps > 120 || quality < 0 || quality > 2
         || (mode != "auto" && mode != "gpu" && mode != "cpu") || ffmpeg.isEmpty()) {
-        m_status = ffmpeg.isEmpty() ? QStringLiteral("找不到 FFmpeg，请将其 bin 目录加入 PATH。")
+        m_status = ffmpeg.isEmpty() ? QStringLiteral("找不到 FFmpeg。请安装 LumiMotion 的音视频支持或将 FFmpeg 加入 PATH。")
                                     : QStringLiteral("导出尺寸须为 2 至 4096 间的偶数，且帧率须为 1 至 120。");
         emit stateChanged();
         return false;
@@ -335,6 +335,19 @@ bool VideoExporter::startPngSequence(QQuickItem *canvas, const QUrl &folder, int
     return startImages(canvas, folder, {width, height}, fps, OutputFormat::PngSequence);
 }
 
+QVector<Layer> VideoExporter::imageExportVideoClips(bool single) const {
+    const double time = m_editor.previewTimeMs();
+    auto clips = m_editor.visibleMediaClips();
+    clips.removeIf([=](const Layer &clip) {
+        return clip.type != "video" || (single && (time < clip.startMs || time >= clip.endMs));
+    });
+    return clips;
+}
+
+bool VideoExporter::imageExportUsesVideo(bool single) const {
+    return !imageExportVideoClips(single).isEmpty();
+}
+
 bool VideoExporter::startImages(QQuickItem *canvas, const QUrl &location, QSize size, int fps, OutputFormat format) {
     if (m_busy) return false;
     if (!canvas || !location.isLocalFile() || size.isEmpty() || size.width() > 4096 || size.height() > 4096
@@ -356,11 +369,8 @@ bool VideoExporter::startImages(QQuickItem *canvas, const QUrl &location, QSize 
     if (!missing.isEmpty()) return reject(missing);
     const auto destination = single ? output.absoluteFilePath() : unusedOutputDirectory(parent, QStringLiteral("PNG 序列"));
     if (destination.isEmpty()) return reject(QStringLiteral("无法分配 PNG 序列目录。"));
-    auto clips = m_editor.visibleMediaClips();
-    clips.removeIf([&](const Layer &clip) {
-        return clip.type != "video" || (single && (time < clip.startMs || time >= clip.endMs));
-    });
-    const auto ffmpeg = clips.isEmpty() ? QString{} : QStandardPaths::findExecutable("ffmpeg");
+    auto clips = imageExportVideoClips(single);
+    const auto ffmpeg = clips.isEmpty() ? QString{} : MediaTools::executable(QStringLiteral("ffmpeg"));
     if (!clips.isEmpty() && ffmpeg.isEmpty())
         return reject(QStringLiteral("PNG 中包含视频素材，需要 FFmpeg 来读取视频帧。"));
     auto temporary = std::make_shared<QTemporaryDir>(parent.filePath(".lumimotion-png-XXXXXX"));

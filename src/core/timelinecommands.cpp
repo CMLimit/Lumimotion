@@ -8,6 +8,7 @@
 
 QVariantMap EditorController::timelineRow(const QVariantList &layers, TrackRange range) const {
     QVariantMap row = layers.at(range.first).toMap();
+    row.insert("name", row.value("trackName"));
     QVariantList clips;
     if (row.value("type").toString() != QLatin1String("group")) {
         clips.reserve(range.end - range.first);
@@ -37,16 +38,23 @@ void EditorController::refreshTimelineRows(const QVariantList &layers) {
     QVariantList rows;
     rows.reserve(m_trackRanges.size());
     m_timelineRows.clear();
-    for (int i = 0; i < layers.size();) {
-        const auto &layer = m_project.layers.at(i);
+    const auto appendRow = [&](const Layer &layer) {
         const auto &trackId = layer.timelineTrackId();
-        const auto range = m_trackRanges.value(trackId);
-        Q_ASSERT(range.first == i && range.end > i);
+        if (m_timelineRows.contains(trackId)) return;
+        m_timelineRows.insert(trackId, int(rows.size()));
+        rows.append(timelineRow(layers, m_trackRanges.value(trackId)));
+    };
+    // Artwork is stored back to front. Display its frontmost tracks first, leaving group headers above their members.
+    for (int end = int(layers.size()); end > 0;) {
+        const auto &layer = m_project.layers.at(end - 1);
+        const auto range = m_trackRanges.value(layer.timelineTrackId());
+        Q_ASSERT(range.end == end && range.first >= 0 && range.first < end);
         if (!hiddenInTimeline(layer)) {
-            m_timelineRows.insert(trackId, int(rows.size()));
-            rows.append(timelineRow(layers, range));
+            if (const auto parent = m_layerIndices.value(layer.groupId, -1); parent >= 0)
+                appendRow(m_project.layers.at(parent));
+            appendRow(layer);
         }
-        i = range.end;
+        end = range.first;
     }
     m_timelineView.update(std::move(rows), "trackId");
 }
@@ -55,6 +63,22 @@ void EditorController::updateTimelineRow(const QVariantList &layers, const Layer
     const auto &trackId = layer.timelineTrackId();
     const int row = m_timelineRows.value(trackId, -1);
     if (row >= 0) m_timelineView.updateRow(row, timelineRow(layers, m_trackRanges.value(trackId)));
+}
+
+bool EditorController::renameTrack(const QString &trackId, const QString &name) {
+    const auto range = m_trackRanges.value(trackId);
+    if (range.first < 0) return false;
+    const auto &head = m_project.layers.at(range.first);
+    if (head.type == QLatin1String("group")) return renameLayer(head.id, name);
+    const QString clean = name.trimmed();
+    if (clean.isEmpty() || clean.size() > 256 || m_project.trackNames.value(trackId) == clean) return false;
+    const auto first = m_project.layers.cbegin() + range.first;
+    const auto end = m_project.layers.cbegin() + range.end;
+    if (std::any_of(first, end, [&](const Layer &clip) { return isEffectivelyLocked(clip); })) return false;
+    remember();
+    m_project.trackNames.insert(trackId, clean);
+    emit projectChanged();
+    return true;
 }
 
 void EditorController::selectTrackRow(const QString &trackId, bool toggle, bool range) {
@@ -67,13 +91,18 @@ void EditorController::selectTrackRow(const QString &trackId, bool toggle, bool 
         if (clip.startMs <= time && time < clip.endMs) { primary = clip.id; break; }
     }
     const int anchorIndex = m_layerIndices.value(m_selectionAnchor, -1);
-    if (range && anchorIndex >= 0 && !hiddenInTimeline(m_project.layers.at(anchorIndex))) {
-        const auto anchor = m_trackRanges.value(m_project.layers.at(anchorIndex).timelineTrackId());
+    const int anchorRow = anchorIndex < 0 ? -1 : m_timelineRows.value(m_project.layers.at(anchorIndex).timelineTrackId(), -1);
+    if (range && anchorRow >= 0) {
+        const int targetRow = m_timelineRows.value(trackId);
         if (!toggle) m_selectedIds.clear();
         QSet<QString> included(m_selectedIds.begin(), m_selectedIds.end());
-        for (int i = qMin(anchor.first, track.first); i < qMax(anchor.end, track.end); ++i) {
-            const auto &clip = m_project.layers.at(i);
-            if (!hiddenInTimeline(clip) && !included.contains(clip.id)) m_selectedIds.append(clip.id);
+        for (int row = qMin(anchorRow, targetRow); row <= qMax(anchorRow, targetRow); ++row) {
+            const auto id = m_timelineView.rows().at(row).toMap().value("trackId").toString();
+            const auto selected = m_trackRanges.value(id);
+            for (int i = selected.first; i < selected.end; ++i) {
+                const auto &clip = m_project.layers.at(i);
+                if (!included.contains(clip.id)) m_selectedIds.append(clip.id);
+            }
         }
         m_selectedId = primary;
     } else {
@@ -93,6 +122,42 @@ void EditorController::selectTrackRow(const QString &trackId, bool toggle, bool 
         m_selectionAnchor = primary;
     }
     emit selectionChanged();
+}
+
+void EditorController::selectTracksForContext(const QString &trackId) {
+    const auto track = m_trackRanges.value(trackId);
+    if (track.first < 0) return;
+    QSet<QString> selectedTracks;
+    for (const auto &id : std::as_const(m_selectedIds))
+        if (const auto *clip = std::as_const(*this).findLayer(id)) selectedTracks.insert(clip->timelineTrackId());
+    if (!selectedTracks.contains(trackId)) {
+        selectTrackRow(trackId, false, false);
+        return;
+    }
+    const QSet<QString> selected(m_selectedIds.cbegin(), m_selectedIds.cend());
+    for (const auto &clip : std::as_const(m_project.layers))
+        if (selectedTracks.contains(clip.timelineTrackId()) && !selected.contains(clip.id)) m_selectedIds.append(clip.id);
+    if (m_selectedIds.size() != selected.size()) emit selectionChanged();
+}
+
+bool EditorController::setTrackGroup(const QString &trackId, const QString &groupId) {
+    const auto track = m_trackRanges.value(trackId);
+    if (track.first < 0) return false;
+    QVector<int> indices;
+    indices.reserve(track.end - track.first);
+    for (int index = track.first; index < track.end; ++index) indices.append(index);
+    return setClipGroups(indices, groupId);
+}
+
+bool EditorController::reorderSelectedTimelineRows(const QString &targetId, bool after) {
+    const auto *target = findLayer(targetId);
+    if (!target) return false;
+    if (!after && target->type == QLatin1String("group")) {
+        const auto member = std::find_if(m_project.layers.crbegin(), m_project.layers.crend(),
+            [&](const Layer &layer) { return layer.groupId == targetId; });
+        if (member != m_project.layers.crend()) return reorderSelectedLayers(member->id, true);
+    }
+    return reorderSelectedLayers(targetId, !after);
 }
 
 void EditorController::toggleTrackLock(const QString &trackId) {

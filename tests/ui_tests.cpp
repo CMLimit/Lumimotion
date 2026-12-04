@@ -14,12 +14,14 @@
 #include <QQuickItemGrabResult>
 #include <QScopeGuard>
 #include <QTemporaryDir>
+#include <QUuid>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QVideoFrame>
 #include <QVideoSink>
 #include "ui/videoexporter.h"
 #include "core/editorcontroller.h"
+#include "core/mediatools.h"
 #include "core/projectstore.h"
 #include "ui/focuscommitfilter.h"
 
@@ -84,6 +86,8 @@ private slots:
     void playbackButtonControlsThePlayhead();
     void positionKeyframesMoveTheCanvasShapeWhenScrubbing();
     void cameraButtonAppliesDepthToCanvas();
+    void cameraKeyframeChangesKeepEditorControls();
+    void topTimelineLayerDrawsInFront();
     void imageLayerAppearsInPreviewWithRelinkControl();
     void transparentPngBlendsWithCanvas();
     void timelineDisplaysLayerStartAndDuration();
@@ -102,6 +106,13 @@ private slots:
     void canvasNavigationKeepsSpaceInTextAndCancelsOnFocusLoss();
     void spaceTogglesPlaybackWithoutDisruptingCanvasOrDialogs();
     void easingControlEditsSelectedPositionKey();
+    void inspectorOpensEasingOnLaterKey();
+    void easingDialogAddsAndMovesNodes();
+    void clipCentersAndCombinesPropertyKeys();
+    void zoomedRulerTicksLandOnFrames();
+    void sixtyFpsScrollbarReusesRulerTicks();
+    void effectTrackDrawsItsEasingCurve();
+    void missingMediaToolsPromptsBeforeImport();
     void projectSettingsDialogAppliesValues();
     void welcomeCreatesAndReopensRecentProjects();
     void nonSquareEllipseHasCurvedSides();
@@ -112,6 +123,7 @@ private slots:
     void draggingLayerAnchorKeepsArtworkInPlace();
     void clickingOutsideCommitsPropertyInput();
     void compactColorPickerAppliesFillAndStroke();
+    void appearanceKeyframeControlsAndTransparentExport();
     void polygonAndPenToolsDrawPaths();
     void rolledCameraCanvasDrawingMatchesDrag();
     void penDraftKeepsProjectCoordinatesAcrossResize();
@@ -122,12 +134,17 @@ private slots:
     void eyedropperSamplesCanvas();
     void toolGroupOpensContextMenu();
     void selectionToolsDrawAndClearRegions();
+    void rasterizedSelectionDragsAndDeletesFromCanvas();
+    void trackMenuOnlyOffersRasterizingOnImageClips();
+    void shiftDrawsEqualSidesAndUpdatesLibrary();
     void adobeShortcutsRespectSelectionAndFocus();
     void svgImportRendersVectorAsset();
     void assetLibraryKeepsImportedAndCreatedAssets();
     void removingLibraryAssetRemovesItsLayersButKeepsFile();
     void assetLibraryDragsToCanvasAndTimeline();
     void selectedRegionCanBecomeLayerMask();
+    void selectionMaskFollowsOnlyItsClipOnASharedTrack();
+    void completeSelectionMaskPreservesOutsideStroke();
     void brushSelectionAndLocalEraserSurviveReopen();
     void timelineCanCreateGroup();
     void inspectorEditsUnlockedGroupTransform();
@@ -1126,12 +1143,13 @@ void UiTests::timelineCtrlSelectsAcrossScrollAndScopesClipboard() {
     QTemporaryDir temp;
     EditorController editor(nullptr, temp.path());
     QVERIFY(editor.configureProject(640, 480, 10, 5000));
-    editor.addShape("ellipse");
-    const auto eye = editor.selectedId();
-    QVERIFY(editor.togglePropertyKey(eye, "scale", 6));
     QVERIFY(editor.createTextAt(20, 20));
     const auto caption = editor.selectedId();
     QVERIFY(editor.togglePropertyKey(caption, "opacity", 8));
+    editor.addShape("ellipse");
+    const auto eye = editor.selectedId();
+    QVERIFY(editor.togglePropertyKey(eye, "scale", 6));
+    editor.selectLayer(caption);
 
     EditorEngine engine;
     engine.rootContext()->setContextProperty("editor", &editor);
@@ -1157,7 +1175,7 @@ void UiTests::timelineCtrlSelectsAcrossScrollAndScopesClipboard() {
     auto scrollDown = [&] {
         const QPoint at = center(list);
         QWheelEvent scroll(at, window->mapToGlobal(at), {}, {0, -1200}, Qt::NoButton,
-                           Qt::ShiftModifier, Qt::NoScrollPhase, false);
+                           Qt::NoModifier, Qt::NoScrollPhase, false);
         QCoreApplication::sendEvent(window, &scroll);
     };
     scrollDown();
@@ -1729,8 +1747,17 @@ void UiTests::transparentPngAndSequenceAreFrameAccurate() {
     QVERIFY(window && QTest::qWaitForWindowExposed(window));
     auto *canvas = findVisualItem(window->contentItem(), "compositeCanvas");
     QVERIFY(canvas);
-    auto *exportButton = findVisualItem(window->contentItem(), "exportVideo");
-    QVERIFY(exportButton && QMetaObject::invokeMethod(exportButton, "clicked"));
+    auto *fileButton = findVisualItem(window->contentItem(), "fileMenuButton");
+    QVERIFY(fileButton);
+    const auto click = [window](QQuickItem *item) {
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          item->mapToScene({item->width() / 2, item->height() / 2}).toPoint());
+    };
+    click(fileButton);
+    QQuickItem *exportMenuItem = nullptr;
+    QTRY_VERIFY((exportMenuItem = findVisualItem(window->contentItem(), "exportProjectMenuItem"))
+                && exportMenuItem->isVisible() && exportMenuItem->isEnabled());
+    click(exportMenuItem);
     QQuickItem *format = nullptr;
     QTRY_VERIFY((format = findVisualItem(window->contentItem(), "exportFormat")) && format->isVisible());
     QCOMPARE(format->property("count").toInt(), 3);
@@ -1878,6 +1905,12 @@ void UiTests::contextMenusAndTrackColorsMatchObjects() {
         canvas->mapToScene(QPointF(canvas->width() / 2, canvas->height() / 2)).toPoint());
     QQuickItem *locked = nullptr;
     QTRY_VERIFY((locked = visual("layerContextLock")) && locked->isVisible());
+    auto *menu = window->findChild<QObject *>("canvasLayerMenu");
+    QVERIFY(menu);
+    QVERIFY(menu->property("height").toReal() <= 570);
+    auto *hiddenAudioAction = menu->findChild<QQuickItem *>("detachVideoAudioMenuItem");
+    QVERIFY(hiddenAudioAction && !hiddenAudioAction->isVisible());
+    QCOMPARE(hiddenAudioAction->height(), 0.0);
     QCOMPARE(editor.selectedId(), QStringLiteral("shape"));
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
         locked->mapToScene(QPointF(locked->width() / 2, locked->height() / 2)).toPoint());
@@ -2368,6 +2401,74 @@ void UiTests::compactColorPickerAppliesFillAndStroke() {
     QVERIFY(QMetaObject::invokeMethod(accept, "clicked"));
     const QColor chosen = editor.layers().first().toMap().value("color").value<QColor>();
     QVERIFY2(chosen.red() > 240 && chosen.green() > 240 && chosen.blue() > 240, "色盘选择被旧的十六进制输入覆盖");
+    QVERIFY(QMetaObject::invokeMethod(fill, "clicked"));
+    hex->forceActiveFocus();
+    QVERIFY(hex->setProperty("text", "#20406080"));
+    QVERIFY(QMetaObject::invokeMethod(accept, "clicked"));
+    QCOMPARE(editor.layers().first().toMap().value("color").value<QColor>(), QColor(32, 64, 96, 128));
+}
+
+void UiTests::appearanceKeyframeControlsAndTransparentExport() {
+    QTemporaryDir directory;
+    EditorController editor(nullptr, directory.path());
+    QVERIFY(editor.configureProject(320, 180, 30, 2000));
+    editor.addShape("rectangle");
+    const auto id = editor.selectedId();
+    QVERIFY(editor.setLayerGeometry(id, 160, 90, 120, 100));
+    const QColor fillColor(255, 0, 0), strokeColor(0, 0, 255, 192);
+    editor.setLayerColor(id, fillColor);
+    QVERIFY(editor.setLayerStroke(id, strokeColor, 10));
+    VideoExporter exporter(editor);
+    EditorEngine engine;
+    engine.rootContext()->setContextProperty("editor", &editor);
+    engine.rootContext()->setContextProperty("videoExport", &exporter);
+    engine.load(QUrl("qrc:/qml/Main.qml"));
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+    QVERIFY(window && QTest::qWaitForWindowExposed(window));
+    const auto item = [window](const QString &name) { return findVisualItem(window->contentItem(), name); };
+    for (const QString &track : {QString("fillColor"), QString("strokeColor"), QString("strokeWidth")}) {
+        auto *key = item("inspectorKey-" + track);
+        QVERIFY(key && QMetaObject::invokeMethod(key, "clicked"));
+        QVERIFY(editor.hasPropertyKey(id, track, 0));
+    }
+    auto *toggle = item("toggleAnimationTracks");
+    QVERIFY(toggle && QMetaObject::invokeMethod(toggle, "clicked"));
+    QTRY_VERIFY(item("propertyKeyframe-fillColor") && item("propertyKeyframe-strokeColor") && item("propertyKeyframe-strokeWidth"));
+
+    editor.seekFrame(30);
+    auto *fill = window->findChild<QObject *>("openFillColor");
+    auto *stroke = window->findChild<QObject *>("openStrokeColor");
+    auto *picker = window->findChild<QObject *>("colorPicker");
+    QVERIFY(fill && stroke && picker && QMetaObject::invokeMethod(fill, "clicked"));
+    QCOMPARE(picker->property("chosenColor").value<QColor>(), fillColor);
+    auto *opacity = picker->findChild<QQuickItem *>("colorOpacity");
+    auto *accept = picker->findChild<QObject *>("acceptColor");
+    QVERIFY(opacity && opacity->isVisible() && accept);
+    QVERIFY(opacity->setProperty("value", 0.0));
+    QVERIFY(QMetaObject::invokeMethod(opacity, "moved"));
+    QVERIFY(QMetaObject::invokeMethod(accept, "clicked"));
+    QCOMPARE(editor.appearanceColorAtFrame(id, "fillColor", 30), QColor(255, 0, 0, 0));
+    QVERIFY(!editor.hasPropertyKey(id, "strokeColor", 30));
+    QVERIFY(!editor.hasPropertyKey(id, "strokeWidth", 30));
+    QVERIFY(QMetaObject::invokeMethod(stroke, "clicked"));
+    QCOMPARE(picker->property("chosenColor").value<QColor>(), strokeColor);
+    QVERIFY(QMetaObject::invokeMethod(accept, "clicked"));
+
+    editor.selectLayer("");
+    auto *canvas = item("compositeCanvas");
+    QVERIFY(canvas);
+    for (int frame : {0, 15, 30}) {
+        editor.seekFrame(frame);
+        const QString file = directory.filePath(QString::number(frame) + ".png");
+        QSignalSpy finished(&exporter, &VideoExporter::completed);
+        QVERIFY(exporter.startPng(canvas, QUrl::fromLocalFile(file), 320, 180));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+        QVERIFY2(finished.first().first().toBool(), qPrintable(exporter.status()));
+        const QImage exported(file);
+        QVERIFY(!exported.isNull());
+        QCOMPARE(exported.pixelColor(105, 90), strokeColor);
+        QCOMPARE(exported.pixelColor(160, 90).alpha(), frame == 0 ? 255 : frame == 15 ? 128 : 0);
+    }
 }
 
 void UiTests::polygonAndPenToolsDrawPaths() {
@@ -2714,6 +2815,135 @@ void UiTests::selectionToolsDrawAndClearRegions() {
     QVERIFY(overlay->property("selection").isNull());
 }
 
+void UiTests::rasterizedSelectionDragsAndDeletesFromCanvas() {
+    QTemporaryDir directory;
+    QImage source(80, 80, QImage::Format_ARGB32);
+    source.fill(Qt::red);
+    const auto file = directory.filePath("raster-test.png");
+    QVERIFY(source.save(file));
+    EditorController editor(nullptr, directory.path());
+    QVERIFY(editor.configureProject(320, 180, 30, 2000));
+    QVERIFY(editor.addImage(QUrl::fromLocalFile(file)));
+    const auto id = editor.selectedId();
+    QCOMPARE(editor.layers().first().toMap().value("width").toDouble(), 80.0);
+    EditorEngine engine;
+    engine.rootContext()->setContextProperty("editor", &editor);
+    engine.load(QUrl("qrc:/qml/Main.qml"));
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+    QVERIFY(window && QTest::qWaitForWindowExposed(window));
+    auto *canvas = findVisualItem(window->contentItem(), "compositeCanvas");
+    QVERIFY(canvas);
+    QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier,
+        canvas->mapToScene({canvas->width() / 2, canvas->height() / 2}).toPoint());
+    QQuickItem *rasterize = nullptr;
+    QTRY_VERIFY((rasterize = findVisualItem(window->contentItem(), "rasterizeImageMenuItem")) && rasterize->isVisible());
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+        rasterize->mapToScene({rasterize->width() / 2, rasterize->height() / 2}).toPoint());
+    QTRY_COMPARE(editor.layers().first().toMap().value("type").toString(), QString("bitmap"));
+    QVERIFY(window->setProperty("activeTool", "selectRect"));
+    const auto rendered = canvas->grabToImage(QSize(320, 180));
+    QVERIFY(rendered && QTest::qWaitFor([&] { return !rendered->image().isNull(); }, 3000));
+    QCOMPARE(rendered->image().pixelColor(rendered->image().width() / 2, rendered->image().height() / 2), QColor(Qt::red));
+    auto *overlay = findVisualItem(window->contentItem(), "selectionOverlay");
+    QVERIFY(overlay);
+    const auto point = [overlay](int x, int y) {
+        return overlay->mapToScene({overlay->width() * x / 320, overlay->height() * y / 180}).toPoint();
+    };
+    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, point(124, 54));
+    QTest::mouseMove(window, point(151, 85));
+    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, point(151, 85));
+    QCOMPARE(overlay->property("bitmapTarget").toString(), id);
+    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, point(137, 67));
+    QTest::mouseMove(window, point(107, 67));
+    QTRY_VERIFY(!overlay->property("bitmapDraft").isNull());
+    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, point(107, 67));
+    auto image = editor.bitmapImage(id);
+    QVERIFY(image.width() > 80);
+    QCOMPARE(image.pixelColor(12, 12), QColor(Qt::red));
+    QTest::keyClick(window, Qt::Key_Delete);
+    image = editor.bitmapImage(id);
+    QCOMPARE(image.pixelColor(12, 12).alpha(), 0);
+    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, point(210, 120));
+    QVERIFY(overlay->property("selection").isNull());
+    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, point(210, 120));
+    QCOMPARE(editor.layers().size(), 1);
+}
+
+void UiTests::trackMenuOnlyOffersRasterizingOnImageClips() {
+    QTemporaryDir directory;
+    QImage source(40, 40, QImage::Format_ARGB32);
+    source.fill(Qt::red);
+    const QString path = directory.filePath("shared-image.png");
+    QVERIFY(source.save(path));
+    EditorController editor(nullptr, directory.path());
+    QVERIFY(editor.addImage(QUrl::fromLocalFile(path)));
+    const auto track = editor.selectedId();
+    QVERIFY(editor.splitLayer(track, 60));
+    const auto secondClip = editor.selectedId();
+    QCOMPARE(editor.timelineRows().size(), 1);
+    QCOMPARE(editor.timelineRows().first().toMap().value("clips").toList().size(), 2);
+    EditorEngine engine;
+    engine.rootContext()->setContextProperty("editor", &editor);
+    engine.load(QUrl("qrc:/qml/Main.qml"));
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+    QVERIFY(window && QTest::qWaitForWindowExposed(window));
+    const auto rightClick = [window](QQuickItem *item) {
+        QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier,
+                          item->mapToScene({item->width() / 2, item->height() / 2}).toPoint());
+    };
+    auto *name = findVisualItem(window->contentItem(), "timelineLayerName");
+    QVERIFY(name);
+    QCOMPARE(name->property("text").toString(), QStringLiteral("图层1"));
+    rightClick(name);
+    QObject *menu = nullptr;
+    QTRY_VERIFY((menu = window->findChild<QObject *>("timelineLayerMenu")) && menu->property("visible").toBool());
+    auto *rasterize = menu->findChild<QQuickItem *>("rasterizeImageMenuItem");
+    QVERIFY(rasterize && !rasterize->isVisible());
+    QCOMPARE(rasterize->height(), 0.);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_VERIFY(!menu->property("visible").toBool());
+
+    auto *second = findVisualItem(window->contentItem(), "timelineClipItem_" + secondClip);
+    QVERIFY(second);
+    auto *clip = findVisualItem(second, "timelineClip");
+    QVERIFY(clip);
+    rightClick(clip);
+    QTRY_COMPARE(menu->property("scope").toString(), QString("clip"));
+    QTRY_VERIFY(rasterize->isVisible() && rasterize->isEnabled());
+    QCOMPARE(menu->property("targetId").toString(), secondClip);
+}
+
+void UiTests::shiftDrawsEqualSidesAndUpdatesLibrary() {
+    QTemporaryDir directory;
+    EditorController editor(nullptr, directory.path());
+    editor.setDrawingStrokeColor(QColor(8, 16, 32, 160));
+    editor.setDrawingStrokeWidth(12);
+    EditorEngine engine;
+    engine.rootContext()->setContextProperty("editor", &editor);
+    engine.load(QUrl("qrc:/qml/Main.qml"));
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+    QVERIFY(window && QTest::qWaitForWindowExposed(window));
+    auto *overlay = findVisualItem(window->contentItem(), "drawingOverlay");
+    QVERIFY(overlay);
+    const auto point = [overlay](int x, int y) { return overlay->mapToScene({double(x), double(y)}).toPoint(); };
+    for (const QString &type : {QString("rectangle"), QString("ellipse"), QString("polygon"), QString("triangle")}) {
+        QVERIFY(window->setProperty("activeTool", type));
+        QTest::mousePress(window, Qt::LeftButton, Qt::ShiftModifier, point(80, 65));
+        QTest::mouseMove(window, point(145, 90));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::ShiftModifier, point(145, 90));
+        QVERIFY(!editor.layers().isEmpty());
+        const auto layer = editor.layers().last().toMap();
+        QCOMPARE(layer.value("width").toDouble(), layer.value("height").toDouble());
+        QCOMPARE(layer.value("strokeColor").value<QColor>(), QColor(8, 16, 32, 160));
+        QCOMPARE(layer.value("strokeWidth").toDouble(), 12.0);
+    }
+    const QString id = editor.layers().first().toMap().value("id").toString();
+    editor.setLayerColor(id, QColor(17, 191, 34, 221));
+    QCOMPARE(editor.assets().first().toMap().value("color").value<QColor>(), QColor(17, 191, 34, 221));
+    editor.undo();
+    QCOMPARE(editor.assets().first().toMap().value("color").value<QColor>(), editor.drawingColor());
+}
+
 void UiTests::svgImportRendersVectorAsset() {
     QTemporaryDir directory;
     QFile svg(directory.filePath(QStringLiteral("asset.svg")));
@@ -3056,6 +3286,136 @@ void UiTests::selectedRegionCanBecomeLayerMask() {
     QVERIFY(!apply->property("visible").toBool());
 }
 
+void UiTests::selectionMaskFollowsOnlyItsClipOnASharedTrack() {
+    QTemporaryDir directory;
+    EditorController editor(nullptr, directory.path());
+    editor.addShape("rectangle");
+    const auto masked = editor.selectedId();
+    QVERIFY(editor.setLayerTiming(masked, 0, 1000));
+    const QVariantList mask{QVariantMap{{"x", 850}, {"y", 460}}, QVariantMap{{"x", 1050}, {"y", 460}},
+        QVariantMap{{"x", 1050}, {"y", 620}}, QVariantMap{{"x", 850}, {"y", 620}}};
+    QVERIFY(editor.setLayerMask(masked, mask));
+    editor.addShape("ellipse");
+    const auto unmasked = editor.selectedId();
+    QVERIFY(editor.setLayerTiming(unmasked, 1800, 2900));
+    QVERIFY(editor.moveClipToTrack(unmasked, masked, 1000));
+    QCOMPARE(editor.timelineRows().size(), 1);
+    editor.seekFrame(36);
+
+    EditorEngine engine;
+    engine.rootContext()->setContextProperty("editor", &editor);
+    engine.load(QUrl("qrc:/qml/Main.qml"));
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+    QVERIFY(window && QTest::qWaitForWindowExposed(window));
+    const auto visual = [window](const QString &name) { return findVisualItem(window->contentItem(), name); };
+    const auto clickRight = [window](QQuickItem *item) {
+        QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier,
+                          item->mapToScene({item->width() / 2, item->height() / 2}).toPoint());
+    };
+    auto *first = visual("timelineClipItem_" + masked);
+    auto *second = visual("timelineClipItem_" + unmasked);
+    QVERIFY(first && second);
+    auto *firstIcon = findVisualItem(first, "clipSelectionMaskMarker");
+    auto *secondIcon = findVisualItem(second, "clipSelectionMaskMarker");
+    QVERIFY(firstIcon && secondIcon);
+    QVERIFY(firstIcon->isVisible() && !secondIcon->isVisible());
+    QVERIFY(!visual("clearLayerMask"));
+    auto *status = visual("clipMaskStatus");
+    auto *remove = visual("clearClipMask");
+    QVERIFY(status && remove && !remove->isVisible());
+    QCOMPARE(status->property("text").toString(), QStringLiteral("未应用"));
+    auto *trackName = visual("timelineLayerName");
+    QVERIFY(trackName);
+    clickRight(trackName);
+    QObject *menu = nullptr;
+    QTRY_VERIFY((menu = window->findChild<QObject *>("timelineLayerMenu")) && menu->property("visible").toBool());
+    QCOMPARE(editor.selectedIds().size(), 2);
+    auto *compositing = visual("clipCompositingMenuTrigger");
+    auto *timing = visual("clipTimingMenuTrigger");
+    QVERIFY(compositing && timing);
+    QVERIFY(!compositing->isVisible() && !timing->isVisible());
+    QCOMPARE(compositing->height(), 0.);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_VERIFY(!menu->property("visible").toBool());
+
+    auto *firstClip = findVisualItem(first, "timelineClip");
+    QVERIFY(firstClip);
+    clickRight(firstClip);
+    QTRY_COMPARE(menu->property("scope").toString(), QString("clip"));
+    QTRY_VERIFY(compositing->isVisible() && timing->isVisible());
+    QTest::keyClick(window, Qt::Key_Escape);
+    editor.selectLayer(masked);
+    QTRY_VERIFY(remove->isVisible() && remove->isEnabled());
+    QCOMPARE(status->property("text").toString(), QStringLiteral("已应用"));
+    QVERIFY(QMetaObject::invokeMethod(remove, "clicked"));
+    QTRY_VERIFY(!firstIcon->isVisible() && !secondIcon->isVisible());
+    QCOMPARE(status->property("text").toString(), QStringLiteral("未应用"));
+    editor.undo();
+    QTRY_VERIFY(firstIcon->isVisible() && !secondIcon->isVisible());
+    editor.selectLayer(unmasked);
+    auto *expand = visual("toggleAnimationTracks");
+    QVERIFY(expand && QMetaObject::invokeMethod(expand, "clicked"));
+    QQuickItem *owner = nullptr;
+    QTRY_VERIFY((owner = visual("clipKeyframeOwner")) && owner->isVisible());
+    QCOMPARE(owner->property("text").toString(), QStringLiteral("片段 · ") + editor.selectedLayerData().toMap().value("name").toString());
+}
+
+void UiTests::completeSelectionMaskPreservesOutsideStroke() {
+    QTemporaryDir directory;
+    EditorController editor(nullptr, directory.path());
+    QVERIFY(editor.configureProject(320, 180, 30, 1000));
+    editor.addShape("ellipse");
+    const auto id = editor.selectedId();
+    QVERIFY(editor.setLayerGeometry(id, 160, 90, 80, 80));
+    editor.setLayerColor(id, QColor(Qt::red));
+    QVERIFY(editor.setLayerStroke(id, QColor(Qt::black), 16));
+    EditorEngine engine;
+    engine.rootContext()->setContextProperty("editor", &editor);
+    engine.load(QUrl("qrc:/qml/Main.qml"));
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+    QVERIFY(window && QTest::qWaitForWindowExposed(window));
+    if (window->rendererInterface()->graphicsApi() == QSGRendererInterface::Software)
+        QSKIP("Selection mask preview requires a Qt graphics backend");
+    QVERIFY(window->setProperty("activeTool", "selectEllipse"));
+    auto *canvas = findVisualItem(window->contentItem(), "compositeCanvas");
+    auto *overlay = findVisualItem(window->contentItem(), "selectionOverlay");
+    QVERIFY(canvas && overlay);
+    const auto capture = [&]() -> QImage {
+        const auto frame = canvas->grabToImage(QSize(320, 180));
+        if (!frame || !QTest::qWaitFor([&] { return !frame->image().isNull(); }, 3000)) return {};
+        return frame->image();
+    };
+    const auto sample = [](const QImage &image, int x, int y) {
+        return image.pixelColor(x * image.width() / 320, y * image.height() / 180);
+    };
+    const QImage before = capture();
+    QVERIFY(!before.isNull());
+    QCOMPARE(sample(before, 114, 90), QColor(Qt::black));
+    QCOMPARE(sample(before, 160, 90), QColor(Qt::red));
+    const auto point = [overlay](int x, int y) {
+        return overlay->mapToScene({overlay->width() * x / 320, overlay->height() * y / 180}).toPoint();
+    };
+    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, point(88, 25));
+    QTest::mouseMove(window, point(232, 155));
+    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, point(232, 155));
+    auto *apply = window->findChild<QObject *>("applySelectionMask");
+    QVERIFY(apply && apply->property("enabled").toBool() && QMetaObject::invokeMethod(apply, "clicked"));
+    QTest::keyClick(window, Qt::Key_D, Qt::ControlModifier);
+    const QImage masked = capture();
+    QVERIFY(!masked.isNull());
+    QCOMPARE(sample(masked, 114, 90), sample(before, 114, 90));
+    QCOMPARE(sample(masked, 160, 44), sample(before, 160, 44));
+    QCOMPARE(sample(masked, 160, 90), sample(before, 160, 90));
+
+    const QVariantList half{QVariantMap{{"x", 90}, {"y", 30}}, QVariantMap{{"x", 160}, {"y", 30}},
+        QVariantMap{{"x", 160}, {"y", 150}}, QVariantMap{{"x", 90}, {"y", 150}}};
+    QVERIFY(editor.setLayerMask(id, half));
+    const QImage cropped = capture();
+    QVERIFY(!cropped.isNull());
+    QCOMPARE(sample(cropped, 114, 90), sample(before, 114, 90));
+    QCOMPARE(sample(cropped, 206, 90), sample(before, 225, 90));
+}
+
 void UiTests::timelineCanCreateGroup() {
     EditorController editor;
     editor.addShape(QStringLiteral("rectangle"));
@@ -3187,7 +3547,7 @@ void UiTests::toolbarUngroupsOnlyTheActiveGroupAndRespectsLockedSelection() {
     editor.selectLayerRow(outside, true, false);
     QCOMPARE(editor.selectedId(), outside);
     QTRY_VERIFY(!button->isEnabled());
-    QCOMPARE(button->property("text").toString(), QStringLiteral("删除图层"));
+    QCOMPARE(button->property("text").toString(), QStringLiteral("删除所选"));
     click();
     QTest::keyClick(window, Qt::Key_Delete);
     QCOMPARE(editor.layers().size(), 3);
@@ -3257,7 +3617,8 @@ void UiTests::timelineSelectsRenamesAndGroupsLayers() {
     QTest::keyClick(window, 'e');
     QTest::keyClick(window, 'w');
     QTest::keyClick(window, Qt::Key_Return);
-    QTRY_COMPARE(editor.layers().at(1).toMap().value("name").toString(), QStringLiteral("new"));
+    QTRY_COMPARE(editor.timelineRows().at(1).toMap().value("name").toString(), QStringLiteral("new"));
+    QCOMPARE(editor.layers().at(1).toMap().value("name").toString(), QStringLiteral("矩形 2"));
 
     click(0);
     click(1, Qt::ControlModifier);
@@ -3266,6 +3627,7 @@ void UiTests::timelineSelectsRenamesAndGroupsLayers() {
     auto *list = findVisualItem(window->contentItem(), "timelineLayerList");
     QVERIFY(list);
     QTRY_COMPARE(list->property("count").toInt(), 4);
+    QCOMPARE(editor.timelineRows().at(1).toMap().value("type").toString(), QString("group"));
     QQuickItem *fold = nullptr;
     QTRY_VERIFY((fold = findVisualItem(window->contentItem(), "toggleGroupCollapsed")));
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center(fold));
@@ -3300,8 +3662,8 @@ void UiTests::timelineDragsSelectedRowsTogether() {
         auto *header = findVisualItem(row, "timelineLayerColumn");
         return header ? header->mapToScene({header->width() - 30, header->height() * y}).toPoint() : QPoint();
     };
-    QTRY_VERIFY(!point(2, 0.8).isNull());
-    const auto start = point(0, 0.5), end = point(2, 0.8);
+    QTRY_VERIFY(!point(2, 0.2).isNull());
+    const auto start = point(0, 0.5), end = point(2, 0.2);
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, start);
     QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, point(1, 0.5));
     QCOMPARE(editor.selectedIds().size(), 2);
@@ -3347,24 +3709,25 @@ void UiTests::timelineHeaderSelectsWithFivePixelInsets() {
     };
     const int height = qRound(header->height());
 
+    editor.selectLayer(first);
     hit(4);
-    QCOMPARE(editor.selectedId(), second);
+    QCOMPARE(editor.selectedId(), first);
     hit(5);
-    QTRY_COMPARE(editor.selectedId(), first);
-    editor.selectLayer(second);
+    QTRY_COMPARE(editor.selectedId(), second);
+    editor.selectLayer(first);
     hit(height - 5);
-    QCOMPARE(editor.selectedId(), second);
+    QCOMPARE(editor.selectedId(), first);
     hit(height - 6);
-    QTRY_COMPARE(editor.selectedId(), first);
+    QTRY_COMPARE(editor.selectedId(), second);
 
-    editor.selectLayer(second);
+    editor.selectLayer(first);
     auto *lock = findVisualItem(window->contentItem(), QStringLiteral("layerLock"));
     QVERIFY(lock);
     const auto lockTop = lock->mapToScene(QPointF(lock->width() / 2, 0)).toPoint();
     QCOMPARE(lockTop.y(), origin.y() + 5);
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, lockTop);
-    QVERIFY(editor.layers().first().toMap().value("ownLocked").toBool());
-    QCOMPARE(editor.selectedId(), second);
+    QVERIFY(editor.layers().last().toMap().value("ownLocked").toBool());
+    QCOMPARE(editor.selectedId(), first);
 }
 
 void UiTests::editingControlsAreLargeEnoughToSeeAndClick() {
@@ -3434,6 +3797,258 @@ void UiTests::easingControlEditsSelectedPositionKey() {
     QCOMPARE(editor.positionAtFrame(id, 45).value("x").toDouble(), 1110.0);
     editor.seekFrame(45);
     QVERIFY(!control->property("visible").toBool());
+}
+
+void UiTests::inspectorOpensEasingOnLaterKey() {
+    QTemporaryDir directory;
+    EditorController editor(nullptr, directory.path());
+    editor.addShape("rectangle");
+    const auto id = editor.selectedId();
+    QVERIFY(editor.togglePropertyKey(id, "position", 0));
+    QVERIFY(editor.togglePropertyKey(id, "position", 53));
+    editor.seekFrame(53);
+    EditorEngine engine;
+    engine.rootContext()->setContextProperty("editor", &editor);
+    engine.load(QUrl("qrc:/qml/Main.qml"));
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+    QVERIFY(window && QTest::qWaitForWindowExposed(window));
+    QQuickItem *edit = nullptr;
+    for (auto *item : window->findChildren<QQuickItem *>()) {
+        if (item->isVisible() && item->property("text") == QStringLiteral("编辑缓动曲线")
+            && item->metaObject()->indexOfSignal("clicked()") >= 0) {
+            edit = item;
+            break;
+        }
+    }
+    QVERIFY(edit && QMetaObject::invokeMethod(edit, "clicked"));
+    QObject *dialog = nullptr;
+    for (auto *child : window->findChildren<QObject *>()) {
+        if (child->property("title") == QStringLiteral("编辑缓动曲线") && child->property("visible").toBool()) {
+            dialog = child;
+            break;
+        }
+    }
+    QVERIFY2(dialog, "Inspector action did not open an easing dialog for frame 53");
+    QCOMPARE(dialog->property("frame").toInt(), 53);
+}
+
+void UiTests::easingDialogAddsAndMovesNodes() {
+    QTemporaryDir directory;
+    EditorController editor(nullptr, directory.path());
+    editor.addShape("rectangle");
+    const auto id = editor.selectedId();
+    QVERIFY(editor.togglePropertyKey(id, "position", 0));
+    editor.seekFrame(60);
+    const auto original = editor.positionAtFrame(id, 0).value("x").toDouble();
+    editor.moveLayer(id, original + 400, 540);
+    EditorEngine engine;
+    engine.rootContext()->setContextProperty("editor", &editor);
+    engine.load(QUrl("qrc:/qml/Main.qml"));
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+    QVERIFY(window && QTest::qWaitForWindowExposed(window));
+    auto *dialog = window->findChild<QObject *>("propertyEasingDialog");
+    QVERIFY(dialog && QMetaObject::invokeMethod(dialog, "edit", Q_ARG(QVariant, QVariant(id)),
+        Q_ARG(QVariant, QVariant("position")), Q_ARG(QVariant, QVariant(60)), Q_ARG(QVariant, QVariant(-1))));
+    QTRY_VERIFY(dialog->property("visible").toBool());
+    auto item = [window](const QString &name) { return findVisualItem(window->contentItem(), name); };
+    auto center = [](QQuickItem *control) { return control->mapToScene({control->width() / 2, control->height() / 2}).toPoint(); };
+    auto *graph = item("easingGraph");
+    QVERIFY(graph);
+    QVERIFY(dialog->property("width").toReal() >= 700);
+    const auto presetHeight = graph->height();
+    QQuickItem *add = nullptr;
+    QTRY_VERIFY((add = item("addEasingNode")) && add->isVisible() && add->isEnabled());
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center(add));
+    QQuickItem *node = nullptr;
+    QTRY_VERIFY((node = item("easingNode1")) && node->isVisible());
+    QTRY_VERIFY(graph->height() >= presetHeight + 70);
+    const auto subdivided = dialog->property("curve").toString();
+    QVERIFY(subdivided.startsWith("bezier-chain:"));
+    for (int i = 1; i < 20; ++i) QVERIFY(qAbs(editor.easingProgress(subdivided, i / 20.0) - i / 20.0) < 0.000001);
+    auto *remove = item("removeEasingNode");
+    QVERIFY(remove && remove->isEnabled());
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center(remove));
+    QTRY_VERIFY(!dialog->property("curve").toString().startsWith("bezier-chain:"));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center(add));
+    QTRY_VERIFY((node = item("easingNode1")) && node->isVisible());
+    const auto from = center(node);
+    const auto to = from - QPoint(0, 24);
+    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, from);
+    QTest::mouseMove(window, to, 20);
+    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, to);
+    const auto changed = dialog->property("curve").toString();
+    QVERIFY(editor.easingProgress(changed, 0.5) > 0.6);
+    QCOMPARE(editor.propertyKeyEasing(id, "position", 60), QString("linear"));
+    auto *apply = item("applyEasingCurve");
+    QVERIFY(apply);
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center(apply));
+    QTRY_VERIFY(!dialog->property("visible").toBool());
+    QCOMPARE(editor.propertyKeyEasing(id, "position", 60), changed);
+    QVERIFY(editor.positionAtFrame(id, 30).value("x").toDouble() > original + 240);
+}
+
+void UiTests::clipCentersAndCombinesPropertyKeys() {
+    QTemporaryDir directory;
+    EditorController editor(nullptr, directory.path());
+    editor.addShape("rectangle");
+    const auto id = editor.selectedId();
+    QVERIFY(editor.togglePropertyKey(id, "position", 30));
+    QVERIFY(editor.togglePropertyKey(id, "depth", 30));
+    QVERIFY(editor.togglePropertyKey(id, "depth", 60));
+    EditorEngine engine;
+    engine.rootContext()->setContextProperty("editor", &editor);
+    engine.load(QUrl("qrc:/qml/Main.qml"));
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+    QVERIFY(window && QTest::qWaitForWindowExposed(window));
+    auto *clip = findVisualItem(window->contentItem(), "timelineClip");
+    QVERIFY(clip);
+    int count = 0;
+    QQuickItem *lastKey = nullptr;
+    for (auto *item : clip->childItems()) {
+        if (item->objectName() != "timelineKeyframe") continue;
+        ++count;
+        QCOMPARE(item->y() + item->height() / 2, clip->height() / 2);
+        if (!lastKey || item->x() > lastKey->x()) lastKey = item;
+    }
+    QCOMPARE(count, 2);
+    QVERIFY(lastKey);
+    const auto center = lastKey->mapToScene({lastKey->width() / 2, lastKey->height() / 2}).toPoint();
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center);
+    QCOMPARE(editor.currentFrame(), 60);
+}
+
+void UiTests::zoomedRulerTicksLandOnFrames() {
+    QTemporaryDir directory;
+    EditorController editor(nullptr, directory.path());
+    editor.configureProject(640, 480, 24, 5000);
+    EditorEngine engine;
+    engine.rootContext()->setContextProperty("editor", &editor);
+    engine.load(QUrl("qrc:/qml/Main.qml"));
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+    QVERIFY(window && QTest::qWaitForWindowExposed(window));
+    auto *panel = findVisualItem(window->contentItem(), "timelinePanel");
+    auto *ruler = findVisualItem(window->contentItem(), "timelineRuler");
+    QVERIFY(panel && ruler && ruler->width() > 120);
+    QVERIFY(panel->setProperty("range", QPointF(0.2125, 0.3125)));
+    int count = 0;
+    bool showsFrames = false;
+    for (auto *tick : ruler->childItems()) {
+        if (!tick->property("tick").isValid()) continue;
+        ++count;
+        const double frame = (1062.5 + tick->x() / ruler->width() * 500) * 24 / 1000;
+        QVERIFY(qAbs(frame - std::round(frame)) < 0.00001);
+        for (auto *label : tick->childItems())
+            showsFrames |= label->isVisible() && label->property("text").toString().endsWith('f');
+    }
+    QVERIFY(count > 3);
+    QVERIFY(showsFrames);
+}
+
+void UiTests::sixtyFpsScrollbarReusesRulerTicks() {
+    QTemporaryDir directory;
+    EditorController editor(nullptr, directory.path());
+    QVERIFY(editor.configureProject(640, 480, 60, 10000));
+    EditorEngine engine;
+    engine.rootContext()->setContextProperty("editor", &editor);
+    engine.load(QUrl("qrc:/qml/Main.qml"));
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+    QVERIFY(window && QTest::qWaitForWindowExposed(window));
+    auto item = [window](const QString &name) { return findVisualItem(window->contentItem(), name); };
+    auto *panel = item("timelinePanel");
+    auto *ruler = item("timelineRuler");
+    auto *thumb = item("timelineScrollThumb");
+    QVERIFY(panel && ruler && thumb && ruler->width() > 120);
+    const double span = (std::floor(ruler->width() / 20) + 0.5) / 600;
+    QVERIFY(panel->setProperty("range", QPointF(0.2, 0.2 + span)));
+    QCOMPARE(panel->property("ticksPerLabel").toInt(), 5);
+    QList<QPointer<QQuickItem>> ticks;
+    for (auto *child : ruler->childItems())
+        if (child->property("tick").isValid()) ticks.append(child);
+    QVERIFY(ticks.size() > 10);
+    const auto origin = thumb->mapToScene({thumb->width() / 2, thumb->height() / 2}).toPoint();
+    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, origin);
+    for (int delta = 1; delta <= 36; ++delta) QTest::mouseMove(window, origin + QPoint(delta, 0), 1);
+    QVERIFY(panel->property("range").toPointF().x() > 0.2);
+    for (int delta = 32; delta >= -20; delta -= 4) QTest::mouseMove(window, origin + QPoint(delta, 0), 1);
+    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, origin - QPoint(20, 0));
+    const auto panned = panel->property("range").toPointF();
+    QVERIFY(panned.x() < 0.2);
+    QVERIFY(qAbs(panned.y() - panned.x() - span) < 0.000001);
+    for (const auto &tick : ticks) QVERIFY2(tick, "Horizontal panning rebuilt the ruler tick delegates");
+}
+
+void UiTests::effectTrackDrawsItsEasingCurve() {
+    QTemporaryDir directory;
+    EditorController editor(nullptr, directory.path());
+    editor.addShape("rectangle");
+    const auto id = editor.selectedId();
+    const auto effect = editor.addLayerEffect(id, "gaussianBlur");
+    QVERIFY(!effect.isEmpty());
+    const auto radius = QStringLiteral("fx/") + effect + "/radius";
+    QVERIFY(editor.togglePropertyKey(id, radius, 15));
+    editor.seekFrame(75);
+    QVERIFY(editor.editAnimatedProperty(id, radius, 40));
+    EditorEngine engine;
+    engine.rootContext()->setContextProperty("editor", &editor);
+    engine.load(QUrl("qrc:/qml/Main.qml"));
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+    QVERIFY(window && QTest::qWaitForWindowExposed(window));
+    auto item = [window](const QString &name) { return findVisualItem(window->contentItem(), name); };
+    auto *expand = item("toggleAnimationTracks");
+    QVERIFY(expand && QMetaObject::invokeMethod(expand, "clicked"));
+    QQuickItem *curve = nullptr;
+    QTRY_VERIFY((curve = item("keyframeCurve-" + radius)) && curve->isVisible());
+    auto *list = item("timelineLayerList");
+    QVERIFY(list);
+    QVERIFY(list->setProperty("contentY", qMax(0.0, list->property("contentHeight").toDouble() - list->height())));
+    auto capture = [&]() -> QImage {
+        QTest::qWait(50);
+        const auto result = curve->grabToImage();
+        if (!result) return {};
+        QSignalSpy ready(result.get(), &QQuickItemGrabResult::ready);
+        return ready.wait(2000) ? result->image() : QImage();
+    };
+    const auto linear = capture();
+    QVERIFY(!linear.isNull());
+    int colored = 0;
+    for (int x = 0; x < linear.width(); ++x)
+        for (int y = 0; y < linear.height(); ++y)
+            if (linear.pixelColor(x, y).alpha() > 0) ++colored;
+    QVERIFY(colored > 50);
+    QVERIFY(editor.setPropertyKeyEasing(id, radius, 75, "cubic-in"));
+    QTRY_VERIFY((curve = item("keyframeCurve-" + radius)) && curve->isVisible());
+    const auto eased = capture();
+    QVERIFY(!eased.isNull());
+    QVERIFY(eased != linear);
+}
+
+void UiTests::missingMediaToolsPromptsBeforeImport() {
+    QTemporaryDir directory;
+    const auto path = qgetenv("PATH");
+    const auto org = QCoreApplication::organizationName();
+    const auto restore = qScopeGuard([&] { qputenv("PATH", path); QCoreApplication::setOrganizationName(org); });
+    qputenv("PATH", QFile::encodeName(directory.path()));
+    QCoreApplication::setOrganizationName("LumiMotion-Tests-" + QUuid::createUuid().toString(QUuid::WithoutBraces));
+    QVERIFY(!MediaTools::available());
+    EditorController editor(nullptr, directory.path());
+    EditorEngine engine;
+    engine.rootContext()->setContextProperty("editor", &editor);
+    engine.load(QUrl("qrc:/qml/Main.qml"));
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+    QVERIFY(window && QTest::qWaitForWindowExposed(window));
+    auto *rail = findVisualItem(window->contentItem(), "toolRail");
+    QVERIFY(rail);
+    const auto media = QUrl::fromLocalFile(QFINDTESTDATA("../test-media/01-motion-sync-30fps.mp4"));
+    QVERIFY(!media.isEmpty());
+    QVERIFY(QMetaObject::invokeMethod(rail, "importMedia", Q_ARG(QVariant, QVariant(media))));
+    auto *dialog = window->findChild<QObject *>("mediaToolsDialog");
+    QTRY_VERIFY(dialog && dialog->property("visible").toBool());
+    QVERIFY(editor.assets().isEmpty());
+    auto *cancel = findVisualItem(window->contentItem(), "cancelMediaToolsInstall");
+    QVERIFY(cancel && QMetaObject::invokeMethod(cancel, "clicked"));
+    QTRY_VERIFY(!dialog->property("visible").toBool());
+    QVERIFY(editor.assets().isEmpty());
+    QVERIFY(!QFileInfo::exists(MediaTools::installDirectory()));
 }
 
 void UiTests::adobeShortcutsRespectSelectionAndFocus() {
@@ -3539,6 +4154,8 @@ void UiTests::welcomeCreatesAndReopensRecentProjects() {
     click(fileMenu);
     QQuickItem *create = nullptr;
     QTRY_VERIFY((create = item("newProjectMenuItem")) && create->isVisible());
+    auto *exportMenu = item("exportProjectMenuItem");
+    QVERIFY(exportMenu && !exportMenu->isEnabled());
     click(create);
     auto *dialog = window->findChild<QObject *>("newProjectDialog");
     QVERIFY(dialog);
@@ -3883,6 +4500,151 @@ void UiTests::cameraButtonAppliesDepthToCanvas() {
     shape = findVisualItem(window->contentItem(), QStringLiteral("canvasShape"));
     QVERIFY(shape);
     QVERIFY2(shape->width() > halfWidth * 1.8, "切换投影模式时远景尺寸没有变化");
+}
+
+void UiTests::cameraKeyframeChangesKeepEditorControls() {
+    QTemporaryDir directory;
+    bool exceededPreviewLimit = false;
+    EditorController editor(nullptr, directory.path());
+    const auto input = qEnvironmentVariable("LUMIMOTION_CAMERA_TEST_PROJECT");
+    QString camera;
+    if (!input.isEmpty()) {
+        QVERIFY(editor.openProject(QUrl::fromLocalFile(input)));
+        camera = editor.activeCameraAtFrame(0).value("id").toString();
+        editor.selectLayer(camera);
+    } else {
+        editor.addShape("rectangle");
+        const auto image = editor.selectedId();
+        editor.setLayerDepth(image, 300);
+        editor.addCamera();
+        camera = editor.selectedId();
+        editor.setLayerDepth(camera, 280);
+        QVERIFY(editor.togglePropertyKey(camera, "focusDistance", 0));
+        QVERIFY(editor.setCameraEffect(camera, "focusDistance", 447));
+        QVERIFY(editor.togglePropertyKey(camera, "blur", 0));
+        QVERIFY(editor.setCameraEffect(camera, "blur", 45));
+    }
+    QVERIFY(!camera.isEmpty());
+    editor.seekFrame(0);
+    QVERIFY(editor.hasPropertyKey(camera, "focusDistance", 0));
+    QVERIFY(editor.hasPropertyKey(camera, "blur", 0));
+    EditorEngine engine;
+    engine.rootContext()->setContextProperty("editor", &editor);
+    engine.load(QUrl("qrc:/qml/Main.qml"));
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+    QVERIFY(window && QTest::qWaitForWindowExposed(window));
+    auto item = [window](const QString &name) { return findVisualItem(window->contentItem(), name); };
+    const auto trackId = editor.selectedLayerData().toMap().value("trackId").toString();
+    QVERIFY(item("timelinePanel") && QMetaObject::invokeMethod(item("timelinePanel"), "toggleTracks", Q_ARG(QVariant, QVariant(trackId))));
+    QPointer<QQuickItem> focus, blur, focusTrack, blurTrack;
+    QTRY_VERIFY((focus = item("camera-focusDistanceScrub")) && (blur = item("camera-blurScrub"))
+        && (focusTrack = item("trackKeyButton-focusDistance")) && (blurTrack = item("trackKeyButton-blur")));
+
+    QElapsedTimer elapsed;
+    elapsed.start();
+    editor.beginContinuousEdit();
+    for (int i = 0; i < 10; ++i) {
+        QVERIFY(editor.setCameraEffect(camera, "focusDistance", 650 + i * 15));
+        QVERIFY(editor.setCameraEffect(camera, "blur", 30 + i));
+        QCoreApplication::processEvents();
+    }
+    editor.endContinuousEdit();
+    QTest::qWait(40);
+    qInfo() << "20 camera keyframe edits and event processing in" << elapsed.elapsed() << "ms";
+    QVERIFY2(focus && blur, "Camera property controls were destroyed while editing a keyframe");
+    QVERIFY2(focusTrack && blurTrack, "Camera timeline tracks were destroyed while editing a keyframe");
+    QCOMPARE(editor.propertyAtFrame(camera, "blur", 0).value("x").toDouble(), 39.0);
+    editor.undo();
+    QCOMPARE(editor.propertyAtFrame(camera, "blur", 0).value("x").toDouble(), 45.0);
+
+    bool boundedLargerProjection = false;
+    QList<QQuickItem *> items = {window->contentItem()};
+    QList<QQuickItem *> buffers;
+    while (!items.isEmpty()) {
+        auto *source = items.takeLast();
+        items.append(source->childItems());
+        if (source->objectName() != "cameraEffectBuffer") continue;
+        buffers.append(source);
+        const auto checkExtent = [&, source] {
+            const auto *effect = source->parentItem();
+            if (effect) exceededPreviewLimit |= qMax(source->width(), source->height())
+                > effect->property("previewEdgeLimit").toDouble() + .001;
+        };
+        connect(source, &QQuickItem::widthChanged, window, checkExtent);
+        connect(source, &QQuickItem::heightChanged, window, checkExtent);
+    }
+    for (const int frame : {0, 4, 8, 30, 45}) {
+        editor.seekFrame(frame);
+        for (const auto *source : buffers) {
+            auto *effect = source->parentItem();
+            QVERIFY(effect);
+            if (!effect->property("needsEffect").toBool()) continue;
+            const auto extent = qMax(source->width(), source->height());
+            QVERIFY(extent <= effect->property("previewEdgeLimit").toDouble() + .001);
+            boundedLargerProjection |= extent + 1 < qMax(effect->width(), effect->height());
+        }
+        QCoreApplication::processEvents();
+    }
+    QVERIFY(boundedLargerProjection);
+    QVERIFY(!exceededPreviewLimit);
+}
+
+void UiTests::topTimelineLayerDrawsInFront() {
+    QTemporaryDir directory;
+    EditorController editor(nullptr, directory.path());
+    QVERIFY(editor.configureProject(320, 180, 30, 1000));
+    editor.addShape("rectangle");
+    const auto lower = editor.selectedId();
+    QVERIFY(editor.setLayerGeometry(lower, 160, 90, 120, 100));
+    editor.setLayerColor(lower, QColor("#dd2222"));
+    editor.addShape("rectangle");
+    const auto upper = editor.selectedId();
+    QVERIFY(editor.setLayerGeometry(upper, 160, 90, 140, 120));
+    editor.setLayerColor(upper, QColor("#2255dd"));
+    QCOMPARE(editor.timelineRows().first().toMap().value("id").toString(), upper);
+    editor.selectLayer("");
+    VideoExporter exporter(editor);
+    EditorEngine engine;
+    engine.rootContext()->setContextProperty("editor", &editor);
+    engine.rootContext()->setContextProperty("videoExport", &exporter);
+    engine.load(QUrl("qrc:/qml/Main.qml"));
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+    QVERIFY(window && QTest::qWaitForWindowExposed(window));
+    auto *canvas = findVisualItem(window->contentItem(), "compositeCanvas");
+    QVERIFY(canvas);
+    const auto sample = [&]() -> QColor {
+        const auto capture = canvas->grabToImage(QSize(320, 180));
+        if (!capture || !QTest::qWaitFor([&] { return !capture->image().isNull(); }, 2000)) return {};
+        const auto image = capture->image();
+        return image.pixelColor(image.width() / 2, image.height() / 2);
+    };
+    QCOMPARE(sample(), QColor("#2255dd"));
+    const auto center = canvas->mapToScene({canvas->width() / 2, canvas->height() / 2}).toPoint();
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center);
+    QCOMPARE(editor.selectedId(), upper);
+    editor.selectLayer(lower);
+    QVERIFY(editor.reorderSelectedTimelineRows(upper, false));
+    editor.selectLayer("");
+    QCOMPARE(editor.timelineRows().first().toMap().value("id").toString(), lower);
+    QCOMPARE(sample(), QColor("#dd2222"));
+
+    const QString file = directory.filePath("order.png");
+    QSignalSpy finished(&exporter, &VideoExporter::completed);
+    QVERIFY(exporter.startPng(canvas, QUrl::fromLocalFile(file), 320, 180));
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+    QVERIFY2(finished.first().first().toBool(), qPrintable(exporter.status()));
+    const QImage exported(file);
+    QVERIFY(!exported.isNull());
+    QCOMPARE(exported.pixelColor(160, 90), QColor("#dd2222"));
+
+    if (window->rendererInterface()->graphicsApi() != QSGRendererInterface::Software) {
+        QVERIFY(editor.setLayerBlendMode(lower, 1));
+        auto blend = sample();
+        QVERIFY2(qAbs(blend.red() - 29) <= 3 && qAbs(blend.green() - 11) <= 3 && qAbs(blend.blue() - 29) <= 3,
+                 qPrintable(blend.name()));
+        QVERIFY(editor.setLayerBlendMode(upper, 2));
+        QCOMPARE(sample(), blend);
+    }
 }
 
 void UiTests::imageLayerAppearsInPreviewWithRelinkControl() {
@@ -4443,11 +5205,11 @@ void UiTests::timelineViewportHandlesButtonsAndWheel() {
     QCOMPARE(editor.currentFrame(), anchorFrame);
     start = range().x();
     const auto initialY = list->property("contentY").toReal();
-    wheel(center(list), Qt::NoModifier, -120);
+    wheel(center(list), Qt::ShiftModifier, -120);
     QVERIFY(range().x() > start);
     QCOMPARE(list->property("contentY").toReal(), initialY);
     const auto beforeVertical = range();
-    wheel(center(list), Qt::ShiftModifier, -120);
+    wheel(center(list), Qt::NoModifier, -120);
     QVERIFY(list->property("contentY").toReal() > initialY);
     QCOMPARE(range(), beforeVertical);
     const auto afterWheel = list->property("contentY").toReal();
@@ -4475,10 +5237,10 @@ void UiTests::timelineViewportHandlesButtonsAndWheel() {
 void UiTests::timelineTrimsWhenPointerLeavesItsRow() {
     QTemporaryDir directory;
     EditorController editor(nullptr, directory.path());
+    for (int i = 0; i < 10; ++i) editor.addShape("ellipse");
     editor.addShape("rectangle");
     const auto id = editor.selectedId();
     QVERIFY(editor.setLayerTiming(id, 1000, 4000));
-    for (int i = 0; i < 10; ++i) editor.addShape("ellipse");
     EditorEngine engine;
     engine.rootContext()->setContextProperty("editor", &editor);
     engine.load(QUrl("qrc:/qml/Main.qml"));
@@ -4502,14 +5264,14 @@ void UiTests::timelineTrimsWhenPointerLeavesItsRow() {
     };
     const auto originalY = list->property("contentY").toReal();
     QVERIFY(drag("clipStartHandle", 500, -70));
-    QTRY_COMPARE(editor.layers().first().toMap().value("startMs").toInt(), 1500);
+    QTRY_COMPARE(editor.layers().last().toMap().value("startMs").toInt(), 1500);
     QVERIFY(drag("clipEndHandle", -500, 60));
-    QTRY_COMPARE(editor.layers().first().toMap().value("endMs").toInt(), 3500);
+    QTRY_COMPARE(editor.layers().last().toMap().value("endMs").toInt(), 3500);
     QCOMPARE(list->property("contentY").toReal(), originalY);
     editor.undo();
     editor.undo();
-    QCOMPARE(editor.layers().first().toMap().value("startMs").toInt(), 1000);
-    QCOMPARE(editor.layers().first().toMap().value("endMs").toInt(), 4000);
+    QCOMPARE(editor.layers().last().toMap().value("startMs").toInt(), 1000);
+    QCOMPARE(editor.layers().last().toMap().value("endMs").toInt(), 4000);
 }
 
 void UiTests::timelineClipDragPreviewsTrackAndCollision() {
@@ -4610,13 +5372,13 @@ void UiTests::timelineClipDragScrollsAtBothEdgesAndCanCancel() {
     QTemporaryDir directory;
     EditorController editor(nullptr, directory.path());
     QVERIFY(editor.configureProject(640, 480, 10, 5000));
-    editor.addShape("ellipse");
-    const auto draggedId = editor.selectedId();
-    QVERIFY(editor.setLayerTiming(draggedId, 0, 500));
     for (int i = 0; i < 16; ++i) {
         editor.addShape("rectangle");
         QVERIFY(editor.setLayerTiming(editor.selectedId(), 0, 500));
     }
+    editor.addShape("ellipse");
+    const auto draggedId = editor.selectedId();
+    QVERIFY(editor.setLayerTiming(draggedId, 0, 500));
     const auto before = editor.layers();
     EditorEngine engine;
     engine.rootContext()->setContextProperty("editor", &editor);

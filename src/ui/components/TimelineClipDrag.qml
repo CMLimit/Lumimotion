@@ -20,7 +20,8 @@ Item {
     readonly property bool inBounds: pointer.x >= 0 && pointer.x < width && pointer.y >= 0 && pointer.y < height
     readonly property bool camera: sourceClip?.type === "camera"
     readonly property int duration: sourceClip ? sourceClip.endMs - sourceClip.startMs : 0
-    readonly property real clipWidth: timeline.xAtTime(duration + timeline.visibleStartMs, width)
+    function xAtStart(start) { return timeline.xAtFrame(timeline.frameAtOrAfter(start), width) }
+    function widthAtStart(start) { return xAtStart(start + duration) - xAtStart(start) }
     clip: true
 
     function begin(index, data, press, originalCenterY) {
@@ -30,7 +31,7 @@ Item {
         sourceClip = data
         pointer = press
         pressTime = timeline.timeAt(press.x, width)
-        grabTime = pressTime - data.startMs
+        grabTime = pressTime - timeline.frameAtOrAfter(data.startMs) * 1000 / controller.fps
         grabY = press.y - originalCenterY
         sourceCenter = originalCenterY
     }
@@ -155,9 +156,9 @@ Item {
         readonly property int startMs: drag.targetStart
         readonly property string trackId: drag.targetTrack
         visible: drag.active && startMs >= 0
-        x: timeline.xAtTime(startMs, drag.width)
+        x: drag.xAtStart(startMs)
         y: drag.targetCenter - height / 2
-        width: drag.clipWidth; height: 34; radius: 5
+        width: drag.widthAtStart(startMs); height: timeline.clipHeight; radius: 5
         color: Qt.alpha(theme.clipInk(drag.sourceClip?.type), 0.32)
         border.color: Qt.alpha(theme.clipInk(drag.sourceClip?.type), 0.72)
     }
@@ -165,10 +166,11 @@ Item {
         id: proxy
         objectName: "timelineDraggedClip"
         visible: drag.active
-        x: drag.committing ? timeline.xAtTime(drag.targetStart, drag.width)
+        x: drag.committing ? drag.xAtStart(drag.targetStart)
             : drag.pointer.x - timeline.xAtTime(drag.grabTime + timeline.visibleStartMs, drag.width)
         y: (drag.committing ? drag.targetCenter : drag.pointer.y - drag.grabY) - height / 2
-        width: drag.clipWidth; height: 34
+        width: drag.widthAtStart(drag.committing ? drag.targetStart : drag.sourceClip?.startMs ?? 0)
+        height: timeline.clipHeight
         Rectangle {
             x: -3; y: 2; width: parent.width + 6; height: parent.height + 5
             radius: 8; color: Qt.rgba(0, 0, 0, 0.22)

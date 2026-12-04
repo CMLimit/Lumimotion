@@ -32,16 +32,21 @@ Rectangle {
         return !controller.layers.some(layer => selected.includes(layer.id)
             && (layer.locked || layer.type === "group" || layer.groupId.length))
     }
-    function rename(layer) {
-        if (layer && !layer.locked) renameDialog.edit(layer.id, layer.name)
+    function rename(layer, scope = "track") {
+        if (!layer || layer.locked) return
+        const track = scope === "track"
+        if (track && controller.timelineRows().find(row => row.trackId === layer.trackId)?.dropLocked) return
+        renameDialog.edit(track ? layer.trackId : layer.id, track ? layer.trackName : layer.name, track)
     }
     StyledDialog {
         id: renameDialog
-        theme: panel.theme; title: "重命名图层"; modal: true; width: 340
+        theme: panel.theme; title: trackScope ? "重命名图层" : "重命名片段"; modal: true; width: 340
         parent: Overlay.overlay; anchors.centerIn: parent
         property string layerId
-        function edit(id, name) {
+        property bool trackScope: true
+        function edit(id, name, track) {
             layerId = id
+            trackScope = track
             nameInput.text = name
             open()
         }
@@ -50,7 +55,7 @@ Rectangle {
             TextField {
                 id: nameInput; objectName: "layerRenameInput"
                 Layout.fillWidth: true; color: panel.theme.foreground
-                selectByMouse: true; Accessible.name: "图层名称"
+                selectByMouse: true; Accessible.name: renameDialog.trackScope ? "图层名称" : "片段名称"
                 onAccepted: if (text.trim().length) renameDialog.accept()
             }
             RowLayout {
@@ -59,7 +64,10 @@ Rectangle {
                 ActionButton { theme: panel.theme; primary: true; text: "确定"; enabled: !!nameInput.text.trim(); onClicked: renameDialog.accept() }
             }
         }
-        onAccepted: panel.controller.renameLayer(layerId, nameInput.text.trim())
+        onAccepted: {
+            if (trackScope) panel.controller.renameTrack(layerId, nameInput.text)
+            else panel.controller.renameLayer(layerId, nameInput.text)
+        }
     }
     property var expandedLayers: ({})
     function toggleTracks(id) {
@@ -67,6 +75,10 @@ Rectangle {
         if (expanded[id]) delete expanded[id]
         else expanded[id] = true
         expandedLayers = expanded
+    }
+    function showClipTracks(clip) {
+        controller.selectLayer(clip.id)
+        if (!expandedLayers[clip.trackId]) toggleTracks(clip.trackId)
     }
     AudioFadeDialog { id: audioFadeDialog; theme: panel.theme; controller: panel.controller }
     function showAudioFades(clip) { if (clip?.mediaHasAudio && !clip.locked) audioFadeDialog.openFor(clip) }
@@ -78,21 +90,17 @@ Rectangle {
         } else controller.moveLayerInTime(clip.id, start ? boundary : boundary - (clip.endMs - clip.startMs))
     }
     function moveTrackBy(clip, direction) {
-        const rows = []
-        const tracks = new Set()
+        const rows = controller.timelineRows()
         const selected = new Set(controller.selectedIds)
         const selectedTracks = new Set()
         for (const layer of controller.layers) {
             if (selected.has(layer.id)) selectedTracks.add(layer.trackId)
-            if (layer.hiddenInTimeline || tracks.has(layer.trackId)) continue
-            tracks.add(layer.trackId)
-            rows.push(layer)
         }
         const index = rows.findIndex(layer => layer.trackId === clip.trackId)
         for (let i = index + direction; index >= 0 && i >= 0 && i < rows.length; i += direction) {
             const neighbor = rows[i]
             if (selectedTracks.has(neighbor.trackId) || selected.has(neighbor.groupId)) continue
-            controller.reorderSelectedLayers(neighbor.id, direction > 0)
+            controller.reorderSelectedTimelineRows(neighbor.id, direction > 0)
             break
         }
     }
@@ -106,8 +114,10 @@ Rectangle {
     function openCanvasLayerMenu(id, point) {
         openClipMenu(controller.layers.find(layer => layer.id === id), point, "canvas")
     }
-    function openTrackMenu(clip, track, point) {
-        if (keyframeEditingEnabled) clipMenu.openFor(clip, "track", track, point)
+    function openTrackMenu(track, point) {
+        if (!keyframeEditingEnabled) return
+        controller.selectTracksForContext(track.trackId)
+        clipMenu.openFor(track, "track", track, point)
     }
     LayerContextMenu { id: clipMenu; theme: panel.theme; timeline: panel }
     function clampedContentY(y) {
@@ -116,6 +126,7 @@ Rectangle {
     }
     readonly property int layerColumnWidth: 292
     readonly property int layerRowHeight: 54
+    readonly property int clipHeight: 38
     readonly property int layerHitInset: 5
     readonly property int layerHitHeight: layerRowHeight - 2 * layerHitInset
     readonly property int trackRightMargin: 20
@@ -130,16 +141,16 @@ Rectangle {
         const end = visibleStartMs + visibleDurationMs
         const spacing = 4 * visibleDurationMs / Math.max(1, timelineDrop.width)
         const result = []
-        for (let i = firstBeatAt(beats, visibleStartMs); i < beats.length && beats[i] <= end;
-             i = firstBeatAt(beats, beats[i] + spacing, i + 1))
+        for (let i = lowerBoundTime(beats, visibleStartMs); i < beats.length && beats[i] <= end;
+             i = lowerBoundTime(beats, beats[i] + spacing, i + 1))
             result.push(beats[i])
         return result
     }
-    function firstBeatAt(beats, timeMs, first = 0) {
-        let last = beats.length
+    function lowerBoundTime(times, timeMs, first = 0) {
+        let last = times.length
         while (first < last) {
             const middle = (first + last) >>> 1
-            if (beats[middle] < timeMs) first = middle + 1
+            if (times[middle] < timeMs) first = middle + 1
             else last = middle
         }
         return first
@@ -160,15 +171,35 @@ Rectangle {
         zoomBy(factor, anchor >= 0 && anchor <= 1 ? anchor : 0.5)
     }
     function xAtTime(ms, width) { return (ms - visibleStartMs) * width / visibleDurationMs }
-    readonly property int majorTickMs: {
-        const wanted = visibleDurationMs * 82 / Math.max(1, timelineDrop.width)
-        const steps = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000, 600000, 1800000, 3600000]
-        for (const step of steps) if (step >= wanted) return step
-        return steps[steps.length - 1]
+    readonly property real frameMs: 1000 / controller.fps
+    readonly property real pixelsPerFrame: timelineDrop.width * frameMs / visibleDurationMs
+    readonly property bool frameRuler: pixelsPerFrame >= 8
+    readonly property int ticksPerLabel: {
+        if (!frameRuler) return 5
+        for (const step of [1, 2, 5, 10]) if (step * pixelsPerFrame >= 72) return step
+        return 10
     }
-    readonly property int minorTickMs: majorTickMs / 5
-    readonly property int firstTick: Math.ceil(visibleStartMs / minorTickMs)
-    readonly property int tickCount: Math.max(0, Math.floor(range.y * controller.durationMs / minorTickMs) - firstTick + 1)
+    readonly property real tickUnitMs: {
+        if (frameRuler) return frameMs
+        const wanted = visibleDurationMs * 82 / Math.max(1, timelineDrop.width)
+        const steps = [1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000, 600000, 1800000, 3600000]
+        for (const step of steps) if (step >= wanted && step / 5 >= frameMs) return step / 5
+        return steps[steps.length - 1] / 5
+    }
+    readonly property int firstTick: Math.ceil(visibleStartMs / tickUnitMs - (frameRuler ? 0.0000001 : 0.5 * frameMs / tickUnitMs))
+    readonly property int lastTick: Math.floor((visibleStartMs + visibleDurationMs) / tickUnitMs
+        + (frameRuler ? 0.0000001 : 0.5 * frameMs / tickUnitMs))
+    readonly property int firstMajorTick: Math.ceil(firstTick / ticksPerLabel) * ticksPerLabel
+    // Reserve enough reusable ticks for both edges of a fractional viewport.
+    readonly property int minorTickCapacity: Math.ceil(visibleDurationMs / tickUnitMs - 0.000001) + 2
+    readonly property int majorTickCapacity: Math.ceil(visibleDurationMs / (tickUnitMs * ticksPerLabel) - 0.000001) + 2
+    function pooledTick(slot, first, capacity) {
+        return first + (slot + capacity - first % capacity) % capacity
+    }
+    function tickX(tick, width) {
+        return xAtFrame(frameRuler ? tick : Math.round(tick * tickUnitMs / frameMs), width)
+    }
+    function tickLabel(tick) { return frameRuler ? tick + "f" : timeLabel(tick * tickUnitMs) }
     function timeLabel(timeMs) {
         if (timeMs < 60000) return timeMs / 1000 + "s"
         const seconds = String(Math.floor(timeMs / 1000) % 60).padStart(2, "0")
@@ -181,6 +212,10 @@ Rectangle {
     }
     function timeAt(x, width) { return visibleStartMs + x / Math.max(1, width) * visibleDurationMs }
     function frameAt(x, width) { return frameForTime(timeAt(x, width)) }
+    function frameAtOrAfter(timeMs) { return Math.ceil(timeMs * controller.fps / 1000) }
+    function keyframeDisplayFrame(timeMs, first, last) {
+        return Math.max(first, Math.min(last, frameForTime(timeMs)))
+    }
     function xAtFrame(frame, width) {
         return xAtTime(frame * 1000 / controller.fps, width)
     }
@@ -196,7 +231,7 @@ Rectangle {
         if (!snapBeats || width <= 0) return -1
         const tolerance = Math.min(250, 10 * visibleDurationMs / width)
         let match = -1, distance = tolerance + 0.000001
-        for (let i = firstBeatAt(beats, timeMs - tolerance); i < beats.length && beats[i] <= timeMs + tolerance; ++i) {
+        for (let i = lowerBoundTime(beats, timeMs - tolerance); i < beats.length && beats[i] <= timeMs + tolerance; ++i) {
             const candidate = beats[i]
             const offset = Math.abs(candidate - timeMs)
             if (offset < distance && accepts(candidate)) {
@@ -237,10 +272,13 @@ Rectangle {
         anchors.topMargin: panel.theme.panelHeaderHeight
         clip: true
         Repeater {
-            model: Math.ceil(panel.tickCount / 5) + 1
+            model: panel.majorTickCapacity
             Rectangle {
                 required property int index
-                x: panel.xAtTime((Math.ceil(panel.firstTick / 5) + index) * panel.majorTickMs, parent.width)
+                readonly property int tick: panel.pooledTick(index, panel.firstMajorTick / panel.ticksPerLabel,
+                                                             panel.majorTickCapacity) * panel.ticksPerLabel
+                visible: tick <= panel.lastTick
+                x: panel.tickX(tick, parent.width)
                 width: 1
                 height: parent.height
                 color: panel.theme.stroke
@@ -290,18 +328,19 @@ Rectangle {
                     objectName: "timelineRuler"; clip: true
                     Layout.fillWidth: true; Layout.fillHeight: true
                     Repeater {
-                        model: panel.tickCount
+                        model: panel.minorTickCapacity
                         Item {
                             required property int index
-                            readonly property int tick: panel.firstTick + index
-                            readonly property bool major: tick % 5 === 0
-                            x: panel.xAtTime(tick * panel.minorTickMs, ruler.width)
+                            readonly property int tick: panel.pooledTick(index, panel.firstTick, panel.minorTickCapacity)
+                            readonly property bool major: tick % panel.ticksPerLabel === 0
+                            visible: tick <= panel.lastTick
+                            x: panel.tickX(tick, ruler.width)
                             anchors.bottom: parent.bottom
                             width: 1
                             height: major ? 12 : 6
                             Rectangle { anchors.fill: parent; color: panel.theme.muted; opacity: parent.major ? 0.65 : 0.35 }
                             Text {
-                                text: parent.major ? panel.timeLabel(parent.tick * panel.minorTickMs) : ""
+                                text: parent.major ? panel.tickLabel(parent.tick) : ""
                                 visible: parent.major
                                 x: Math.min(5, ruler.width - parent.x - width)
                                 y: -height - 5
@@ -440,17 +479,16 @@ Rectangle {
                         onDoubleClicked: mouse => {
                             if (mouse.button === Qt.LeftButton && !mouse.modifiers) {
                                 doubleClick = true
-                                panel.controller.selectLayer(layerRow.modelData.id)
+                                panel.controller.selectTrackRow(layerRow.modelData.trackId, false, false)
                                 panel.rename(layerRow.modelData)
                             }
                         }
                         onReleased: mouse => {
                             if (dragged) { reorder.finish(mapToItem(reorder, mouse.x, mouse.y)); return }
                             if (doubleClick || !contains(Qt.point(mouse.x, mouse.y))) return
-                            if (mouse.button === Qt.RightButton) {
-                                if (!layerRow.selected) panel.controller.selectTrackRow(layerRow.modelData.trackId, false, false)
-                                panel.openTrackMenu(layerRow.activeClip, layerRow.modelData, mapToItem(Overlay.overlay, mouse.x, mouse.y))
-                            } else panel.controller.selectTrackRow(layerRow.modelData.trackId, !!(mouse.modifiers & Qt.ControlModifier), !!(mouse.modifiers & Qt.ShiftModifier))
+                            if (mouse.button === Qt.RightButton)
+                                panel.openTrackMenu(layerRow.modelData, mapToItem(Overlay.overlay, mouse.x, mouse.y))
+                            else panel.controller.selectTrackRow(layerRow.modelData.trackId, !!(mouse.modifiers & Qt.ControlModifier), !!(mouse.modifiers & Qt.ShiftModifier))
                         }
                         onCanceled: if (dragged) reorder.cancel()
                     }
@@ -462,7 +500,7 @@ Rectangle {
                         visible: isGroup || layerRow.clips.some(clip => clip.type !== "audio" || clip.mediaHasAudio)
                         text: (isGroup ? !layerRow.modelData.collapsed : layerRow.tracksOpen) ? "▾" : "▸"
                         Accessible.name: isGroup ? (layerRow.modelData.collapsed ? "展开组" : "折叠组")
-                            : (layerRow.tracksOpen ? "收起属性轨道" : "展开属性轨道")
+                            : (layerRow.tracksOpen ? "收起片段关键帧" : "展开片段关键帧")
                         Layout.preferredWidth: 34; Layout.preferredHeight: panel.layerHitHeight
                         onClicked: {
                             if (isGroup) panel.controller.setGroupCollapsed(layerRow.modelData.id, !layerRow.modelData.collapsed)
@@ -479,15 +517,6 @@ Rectangle {
                         id: lockButton; objectName: "layerLock"; theme: panel.theme; text: layerRow.modelData.locked ? "解锁" : "锁定"; enabled: !layerRow.modelData.locked || layerRow.modelData.ownLocked; Layout.preferredWidth: 42; Layout.preferredHeight: panel.layerHitHeight; padding: 8; topPadding: 9; bottomPadding: 9
                         contentItem: LayerControlIcon { kind: "lock"; active: layerRow.modelData.locked; ink: lockButton.enabled ? panel.theme.foreground : panel.theme.muted }
                         onClicked: panel.controller.toggleTrackLock(layerRow.modelData.trackId); ToolTip.visible: hovered; ToolTip.text: layerRow.modelData.locked ? "解锁轨道" : "锁定轨道"
-                    }
-                    Item {
-                        Layout.preferredWidth: 42; Layout.preferredHeight: panel.layerHitHeight
-                        ActionButton {
-                            id: maskButton; objectName: "clearLayerMask"; anchors.fill: parent; theme: panel.theme; text: "蒙版"; padding: 8; topPadding: 9; bottomPadding: 9
-                            visible: layerRow.activeClip.maskPoints.length > 0; enabled: !layerRow.activeClip.locked
-                            contentItem: LayerControlIcon { kind: "mask"; ink: maskButton.enabled ? panel.theme.foreground : panel.theme.muted }
-                            onClicked: panel.controller.clearLayerMask(layerRow.activeClip.id); ToolTip.visible: hovered; ToolTip.text: "移除片段蒙版（可撤销）"
-                        }
                     }
                     Text {
                         objectName: "timelineLayerName"
@@ -520,6 +549,15 @@ Rectangle {
                     id: tracks
                     y: panel.layerRowHeight
                     width: parent.width - panel.trackRightMargin
+                    Text {
+                        objectName: "clipKeyframeOwner"
+                        visible: layerRow.tracksOpen && layerRow.clips.length > 1
+                        width: panel.layerColumnWidth
+                        height: 25; leftPadding: 16
+                        verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; textFormat: Text.PlainText
+                        text: "片段 · " + layerRow.activeClip.name
+                        color: panel.theme.muted
+                    }
                     Repeater {
                         id: propertyTracks
                         model: {
@@ -536,6 +574,8 @@ Rectangle {
                             const rows = clip.type === "audio" ? [] : [["position", "位置"], ["rotation", "旋转"],
                                 ["scale", "缩放（宽高）"], ["opacity", "不透明度"], ["depth", "深度 Z"]]
                             if (clip.mediaHasAudio) rows.push(["volume", "音量"])
+                            if (clip.hasEditableFill) rows.push(["fillColor", "填充颜色"])
+                            if (clip.hasEditableStroke) rows.push(["strokeColor", "描边颜色"], ["strokeWidth", "描边粗细"])
                             if (clip.pathGuideId || clip.propertyKeys.pathProgress?.length)
                                 rows.push(["pathProgress", "路径进度"])
                             if (clip.type === "path") rows.push(["drawProgress", "描线进度"])
@@ -629,12 +669,11 @@ Rectangle {
             if (wheel.modifiers & Qt.ControlModifier) {
                 const anchor = (wheel.x - panel.layerColumnWidth) / Math.max(1, timelineDrop.width)
                 panel.zoomBy(Math.pow(1.25, vertical / (precise ? 80 : 120)), anchor)
-            } else if (wheel.modifiers & Qt.ShiftModifier) {
-                if (!panel.trimmingClip)
-                    layerList.contentY = panel.clampedContentY(layerList.contentY - vertical * (precise ? 1 : panel.layerRowHeight / 120))
-            } else {
+            } else if ((wheel.modifiers & Qt.ShiftModifier) || Math.abs(delta.x) > Math.abs(delta.y)) {
                 const pixels = (delta.x || delta.y) * (precise ? 1 : 72 / 120)
                 panel.setRange(panel.range.x - pixels / Math.max(1, timelineDrop.width) * panel.span, panel.span)
+            } else if (!panel.trimmingClip) {
+                layerList.contentY = panel.clampedContentY(layerList.contentY - vertical * (precise ? 1 : panel.layerRowHeight / 120))
             }
             if (clipDrag.active) clipDrag.updateTarget()
             wheel.accepted = true

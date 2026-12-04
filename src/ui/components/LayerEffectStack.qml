@@ -7,11 +7,14 @@ Item {
     required property real pixelScale
     required property real canvasScale
     required property point anchor
+    property rect contentRect: Qt.rect(0, 0, width, height)
     property var effectIds: []
     property int passRevision: 0
     readonly property real padding: Math.ceil(effects.reduce((total, effect) => total + effectPadding(effect), 0) / 8) * 8 + 2
-    readonly property real areaWidth: Math.max(1, width + 2 * padding)
-    readonly property real areaHeight: Math.max(1, height + 2 * padding)
+    readonly property real areaX: contentRect.x - padding
+    readonly property real areaY: contentRect.y - padding
+    readonly property real areaWidth: Math.max(1, contentRect.width + 2 * padding)
+    readonly property real areaHeight: Math.max(1, contentRect.height + 2 * padding)
     // Keep scene-graph texture dimensions within the application's 4K output budget.
     readonly property size textureSize: Qt.size(
         Math.min(4096, Math.ceil(areaWidth * Screen.devicePixelRatio)),
@@ -40,7 +43,7 @@ Item {
         id: inputTexture
         visible: false; hideSource: true
         sourceItem: stack.effectIds.length ? stack.sourceItem : null
-        sourceRect: Qt.rect(-stack.padding, -stack.padding, stack.areaWidth, stack.areaHeight)
+        sourceRect: Qt.rect(stack.areaX, stack.areaY, stack.areaWidth, stack.areaHeight)
         textureSize: stack.textureSize
     }
     Repeater {
@@ -61,7 +64,7 @@ Item {
             readonly property real radius: spatial ? effect.a * stack.pixelScale : 0
             readonly property var input: stack.previousTexture(index)
             readonly property alias resultTexture: outputTexture
-            x: -stack.padding; y: -stack.padding
+            x: stack.areaX; y: stack.areaY
             width: stack.areaWidth; height: stack.areaHeight
             LayerEffectShader {
                 id: horizontal
@@ -94,8 +97,8 @@ Item {
                     pass.effect.after.y * stack.canvasScale, pass.effect.angleAfter, pass.effect.scaleAfter.x) : Qt.vector4d(0, 0, 0, 1)
                 motionFactors: pass.motion ? Qt.vector4d(pass.effect.scaleBefore.y, pass.effect.scaleAfter.y,
                     pass.effect.centerMix, Math.round(pass.effect.b)) : Qt.vector4d(1, 1, 0.5, 12)
-                motionArea: Qt.vector4d(width, height, stack.padding + stack.width * stack.anchor.x,
-                    stack.padding + stack.height * stack.anchor.y)
+                motionArea: Qt.vector4d(width, height, -stack.areaX + stack.width * stack.anchor.x,
+                    -stack.areaY + stack.height * stack.anchor.y)
                 shakeOffset: pass.shake ? Qt.vector2d(pass.effect.offset.x * stack.pixelScale,
                     pass.effect.offset.y * stack.pixelScale) : Qt.vector2d(0, 0)
                 waveGeometry: pass.wave ? Qt.vector4d(Math.cos(pass.effect.direction), Math.sin(pass.effect.direction),

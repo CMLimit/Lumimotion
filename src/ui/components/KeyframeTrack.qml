@@ -45,6 +45,12 @@ Item {
         anchors.left: parent.left; anchors.leftMargin: track.timeline.layerColumnWidth
         anchors.right: parent.right; height: parent.height
         Rectangle { anchors.fill: parent; color: track.theme.panelDeep; opacity: 0.36 }
+        KeyframeCurve {
+            objectName: "keyframeCurve-" + track.propertyName
+            anchors.fill: parent
+            timeline: track.timeline; clip: track.clip; propertyName: track.propertyName
+            opacity: 0.78
+        }
         MouseArea {
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton | Qt.RightButton
@@ -75,9 +81,9 @@ Item {
                 id: marker
                 required property var modelData
                 objectName: "propertyKeyframe-" + track.propertyName
-                readonly property int first: Math.ceil(track.clip.startMs * track.controller.fps / 1000)
-                readonly property int last: Math.ceil(track.clip.endMs * track.controller.fps / 1000) - 1
-                readonly property int originalFrame: Math.max(first, Math.min(last, Math.round(modelData * track.controller.fps / 1000)))
+                readonly property int first: track.timeline.frameAtOrAfter(track.clip.startMs)
+                readonly property int last: track.timeline.frameAtOrAfter(track.clip.endMs) - 1
+                readonly property int originalFrame: track.timeline.keyframeDisplayFrame(modelData, first, last)
                 readonly property var key: ({ layerId: track.clip.id, property: track.propertyName, timeMs: modelData })
                 readonly property bool selected: track.selection.selectedIds.has(track.selection.keyId(key))
                 property int dragFrame: -1

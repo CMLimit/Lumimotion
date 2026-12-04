@@ -12,6 +12,8 @@ endif()
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Test Concurrent Svg Multimedia)
 
 add_library(editor_core
+    src/core/bitmapartwork.cpp src/core/bitmapartwork.h
+    src/core/bitmapcommands.cpp
     src/core/project.cpp
     src/core/project.h
     src/core/projectstore.cpp
@@ -21,6 +23,7 @@ add_library(editor_core
     src/core/mediasafety.h
     src/core/mediasource.cpp
     src/core/mediasource.h
+    src/core/mediatools.cpp src/core/mediatools.h
     src/core/mediarelink.cpp
     src/core/svgpathimporter.cpp
     src/core/svgpathimporter.h
@@ -40,6 +43,7 @@ add_library(editor_core
     src/core/recoverystore.h
     src/core/positiontrack.cpp
     src/core/positiontrack.h
+    src/core/easingcurve.cpp src/core/easingcurve.h
     src/core/projection.cpp
     src/core/projection.h
     src/platform/cursorwarp.cpp
@@ -54,6 +58,7 @@ target_link_libraries(project_tests PRIVATE editor_core Qt6::Test)
 add_test(NAME project_tests COMMAND project_tests -o project-test-results.txt,txt)
 
 set(editor_ui_sources src/ui.qrc src/ui/focuscommitfilter.cpp src/ui/focuscommitfilter.h
+    src/ui/mediatoolsinstaller.cpp src/ui/mediatoolsinstaller.h
     src/ui/audiowaveform.cpp src/ui/audiowaveform.h
     src/ui/canvascolorsampler.h
     src/ui/canvasnavigationinput.cpp src/ui/canvasnavigationinput.h

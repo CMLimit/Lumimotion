@@ -1,4 +1,5 @@
 #pragma once
+#include "bitmapartwork.h"
 
 #include <QColor>
 #include <QMap>
@@ -108,6 +109,8 @@ struct Layer {
     static constexpr qsizetype MaxBrushEraseVertices = 8192;
     static constexpr double MaxBrushEraseCoordinate = 1000000;
     QString sourcePath;
+    QSharedPointer<const BitmapArtwork> bitmap;
+    QRectF bitmapBounds{0, 0, 1, 1};
     int startMs = 0;
     int endMs = 5000;
     int mediaDurationMs = 0;
@@ -123,6 +126,14 @@ struct Layer {
     bool isMedia() const { return type == QLatin1String("video") || type == QLatin1String("audio"); }
     bool canBeParented() const { return type != QLatin1String("group") && type != QLatin1String("audio"); }
     bool hasArtwork() const { return canBeParented() && type != QLatin1String("camera") && type != QLatin1String("null"); }
+    bool hasEditableStroke() const {
+        return type == QLatin1String("rectangle") || type == QLatin1String("ellipse")
+            || type == QLatin1String("polygon") || type == QLatin1String("path");
+    }
+    bool hasEditableFill() const {
+        return type == QLatin1String("text") || (hasEditableStroke() && (type != QLatin1String("path") || pathClosed));
+    }
+    static constexpr double MaxStrokeWidth = 10000;
     static constexpr double MaxMatteFeather = 96;
     static constexpr int MaxBlendMode = 3;
     static constexpr int MaxLayerEffects = 12;
@@ -140,6 +151,7 @@ struct Project {
     int durationMs = 5000;
     QVector<Layer> layers;
     QVector<Layer> assets;
+    QMap<QString, QString> trackNames;
     QString defaultCameraId;
     QVector<int> beatMarkers; // Sorted, unique project timestamps in [0, durationMs).
 
@@ -148,6 +160,7 @@ struct Project {
             && fps >= 1 && fps <= 120 && durationMs >= 1000 && durationMs <= MaxDurationMs;
     }
     QString registerAsset(const Layer &artwork, bool *created = nullptr);
+    void syncTrackNames();
     static void normalizeGroupHeaders(QVector<Layer> &rows);
     static void splitTracksByGroup(QVector<Layer> &rows);
 };

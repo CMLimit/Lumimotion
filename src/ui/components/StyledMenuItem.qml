@@ -5,7 +5,11 @@ MenuItem {
     id: item
     required property var theme
     property bool destructive: false
-    implicitWidth: 220; implicitHeight: 40
+    property bool shown: true
+    visible: shown
+    implicitWidth: 264
+    implicitHeight: shown ? 40 : 0
+    height: implicitHeight
     contentItem: Text {
         textFormat: Text.PlainText; text: item.text; font: item.font
         leftPadding: 12; rightPadding: 24
@@ -17,7 +21,7 @@ MenuItem {
         text: "›"; color: item.theme.foreground; font.pixelSize: 18; visible: !!item.subMenu
     }
     background: Rectangle {
-        implicitWidth: 220; implicitHeight: 40; radius: 4
+        radius: 4
         color: item.highlighted ? item.theme.hover : "transparent"
     }
 }

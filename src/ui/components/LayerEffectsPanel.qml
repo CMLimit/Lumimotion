@@ -28,7 +28,7 @@ ColumnLayout {
         return Qt.rgba(((rgb >> 16) & 255) / 255, ((rgb >> 8) & 255) / 255, (rgb & 255) / 255, 1)
     }
 
-    SectionLabel { theme: stack.theme; text: "图层效果" }
+    SectionLabel { theme: stack.theme; text: "片段效果" }
     RowLayout {
         Layout.fillWidth: true
         ComboBox {

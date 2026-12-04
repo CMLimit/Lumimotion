@@ -69,6 +69,11 @@ Rectangle {
                 StyledMenuItem { theme: header.theme; text: "另存为…\tCtrl+Shift+S"; enabled: header.controller.hasOpenProject; onTriggered: header.saveAsRequested() }
                 StyledMenuItem { objectName: "packageProjectMenuItem"; theme: header.theme; text: "打包工程与素材…"; enabled: header.controller.hasOpenProject && !header.controller.packaging; onTriggered: header.packageRequested() }
                 StyledMenuItem { theme: header.theme; text: "导入素材…\tCtrl+I"; enabled: header.controller.hasOpenProject; onTriggered: header.importRequested() }
+                StyledMenuItem {
+                    objectName: "exportProjectMenuItem"; theme: header.theme; text: "导出…\tCtrl+M"
+                    enabled: header.enabled && header.exportAvailable && header.controller.hasOpenProject
+                    onTriggered: header.exportRequested()
+                }
                 StyledMenuItem { objectName: "closeProjectMenuItem"; theme: header.theme; text: "关闭项目\tCtrl+W"; enabled: header.controller.hasOpenProject; onTriggered: header.closeProjectRequested() }
             }
         }

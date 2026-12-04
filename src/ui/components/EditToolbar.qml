@@ -36,7 +36,7 @@ Rectangle {
         ActionButton {
             objectName: "removeLayerAction"; theme: panel.theme
             readonly property bool ungrouping: panel.selectedLayer?.type === "group"
-            text: ungrouping ? "解散组" : "删除图层"
+            text: ungrouping ? "解散组" : "删除所选"
             enabled: ungrouping ? !panel.selectedLayer.locked : panel.canDeleteSelection
             onClicked: {
                 if (ungrouping) panel.controller.ungroup(panel.selectedLayer.id)
@@ -46,7 +46,7 @@ Rectangle {
         ActionButton {
             objectName: "splitLayer"
             theme: panel.theme
-            text: "拆分"
+            text: "拆分片段"
             enabled: !!panel.selectedLayer && panel.controller.canSplitLayer(panel.selectedLayer.id, panel.controller.currentFrame)
             onClicked: panel.controller.splitSelectedLayer()
             ToolTip.visible: hovered

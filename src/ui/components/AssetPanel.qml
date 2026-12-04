@@ -2,12 +2,15 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
+import QtQuick.Shapes
+import LumiMotion.Native 1.0
 
 Rectangle {
     id: panel
     objectName: "assetLibrary"
     required property var theme
     required property var controller
+    required property var mediaTools
     signal mediaError()
 
     Layout.preferredWidth: 238
@@ -80,11 +83,13 @@ Rectangle {
                         anchors.rightMargin: 4
                         spacing: 4
                         Rectangle {
+                            id: tile
                             Layout.preferredWidth: 38
                             Layout.preferredHeight: 38
                             Layout.rightMargin: 4
                             radius: 4
                             color: panel.theme.panelDeep
+                            readonly property bool geometric: ["rectangle", "ellipse", "polygon", "path"].includes(row.modelData.type)
                             Image {
                                 id: assetPreview
                                 objectName: "libraryAssetPreview_" + row.index
@@ -99,12 +104,72 @@ Rectangle {
                             ToolIcon {
                                 anchors.centerIn: parent
                                 width: 24; height: 24
-                                visible: !row.modelData.isFile
+                                visible: !row.modelData.isFile && !tile.geometric && !["bitmap", "text"].includes(row.modelData.type)
                                 kind: row.modelData.brushStroke ? "brush"
                                     : row.modelData.type === "path" ? "pen"
                                     : row.modelData.type === "polygon" && row.modelData.polygonSides === 3 ? "triangle"
                                     : row.modelData.type
                                 ink: row.modelData.color
+                            }
+                            Loader {
+                                anchors.centerIn: parent
+                                active: row.modelData.type === "bitmap"
+                                width: 30 * Math.min(1, row.modelData.bitmapWidth / Math.max(1, row.modelData.bitmapHeight))
+                                height: 30 * Math.min(1, row.modelData.bitmapHeight / Math.max(1, row.modelData.bitmapWidth))
+                                sourceComponent: RenderedMedia {
+                                    image: {
+                                        const version = row.modelData.bitmapId
+                                        return panel.controller.bitmapThumbnail(row.modelData.id)
+                                    }
+                                }
+                            }
+                            Text {
+                                anchors.centerIn: parent
+                                visible: row.modelData.type === "text"
+                                text: row.modelData.text.slice(0, 2)
+                                color: row.modelData.color; font.pixelSize: 13
+                            }
+                            Loader {
+                                anchors.centerIn: parent
+                                active: tile.geometric
+                                readonly property real fit: 28 / Math.max(row.modelData.width, row.modelData.height)
+                                width: row.modelData.width * fit
+                                height: row.modelData.height * fit
+                                sourceComponent: Item {
+                                    id: thumbnailArt
+                                    readonly property real stroke: row.modelData.strokeWidth > 0
+                                        ? Math.min(12, Math.max(0.75, row.modelData.strokeWidth * parent.fit)) : 0
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        visible: row.modelData.type === "rectangle"
+                                        color: row.modelData.color
+                                        border.color: row.modelData.strokeColor
+                                        border.width: parent.stroke
+                                    }
+                                    Shape {
+                                        id: thumbnailEllipse
+                                        anchors.fill: parent
+                                        visible: row.modelData.type === "ellipse"
+                                        ShapePath {
+                                            fillColor: row.modelData.color
+                                            strokeColor: row.modelData.strokeColor
+                                            strokeWidth: thumbnailArt.stroke || -1
+                                            PathAngleArc {
+                                                centerX: thumbnailEllipse.width / 2; centerY: thumbnailEllipse.height / 2
+                                                radiusX: centerX; radiusY: centerY
+                                                sweepAngle: 360; moveToStart: true
+                                            }
+                                        }
+                                    }
+                                    VectorArtwork {
+                                        anchors.fill: parent
+                                        visible: row.modelData.type === "polygon" || row.modelData.type === "path"
+                                        type: row.modelData.type; selected: false; fill: row.modelData.color
+                                        closed: row.modelData.pathClosed; points: row.modelData.pathPoints
+                                        sides: row.modelData.polygonSides
+                                        stroke: row.modelData.strokeColor; strokeWidth: parent.stroke
+                                    }
+                                }
                             }
                             Text {
                                 anchors.centerIn: parent
@@ -135,6 +200,7 @@ Rectangle {
                                 Layout.fillWidth: true
                                 text: row.modelData.missing ? "原文件丢失"
                                     : row.modelData.type === "image" ? "图片"
+                                    : row.modelData.type === "bitmap" ? "位图图形"
                                     : row.modelData.type === "video" ? "视频"
                                     : row.modelData.type === "audio" ? "音频"
                                     : row.modelData.type === "svg" ? "SVG"
@@ -194,7 +260,7 @@ Rectangle {
                         StyledMenuItem {
                             objectName: "relinkLibraryMedia_" + row.index
                             theme: panel.theme
-                            visible: row.modelData.type === "video" || row.modelData.type === "audio"
+                            shown: row.modelData.type === "video" || row.modelData.type === "audio"
                             text: "重新关联音视频…"
                             onTriggered: {
                                 relinkMediaDialog.assetId = row.modelData.id
@@ -262,7 +328,10 @@ Rectangle {
         property string assetId
         title: "选择替换的音视频素材"; fileMode: FileDialog.OpenFile
         nameFilters: ["音视频 (*.mp4 *.mov *.m4a *.mp3 *.wav)", "所有文件 (*)"]
-        onAccepted: if (!panel.controller.relinkMedia(assetId, selectedFile, true)) panel.mediaError()
+        onAccepted: {
+            const id = assetId, file = selectedFile
+            panel.mediaTools.requireTools(() => { if (!panel.controller.relinkMedia(id, file, true)) panel.mediaError() })
+        }
     }
 
     Item {

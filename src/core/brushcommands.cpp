@@ -132,7 +132,8 @@ bool EditorController::eraseBrushSegment(const QString &id, QPointF from, QPoint
         sweep = roundStroke(centerline, radius * 2);
     }
     sweep = inverse.map(sweep);
-    const auto ink = brushInk(*layer, width, height, layer->strokeWidth, {}, projected.value("drawProgress", 100).toDouble());
+    const auto ink = brushInk(*layer, width, height, projected.value("strokeWidth", layer->strokeWidth).toDouble(),
+                              {}, projected.value("drawProgress", 100).toDouble());
     if (!ink.boundingRect().intersects(sweep.boundingRect())) return false;
     const auto clip = selectionPolygon(selection);
     if (!clip) return false;
@@ -174,7 +175,8 @@ bool EditorController::eraseBrushAt(double x, double y, double radius) {
         if (!projection.value("visible").toBool()) continue;
         const BrushProjection geometry(projection, layer);
         const auto normalized = QTransform::fromScale(geometry.width, geometry.height);
-        const auto ink = brushInk(layer, geometry.width, geometry.height, layer.strokeWidth, {}, projection.value("drawProgress", 100).toDouble());
+        const auto ink = brushInk(layer, geometry.width, geometry.height, projection.value("strokeWidth", layer.strokeWidth).toDouble(),
+                                  {}, projection.value("drawProgress", 100).toDouble());
         if (!geometry.toCanvas.mapRect(ink.boundingRect()).adjusted(-radius, -radius, radius, radius).contains(center)) continue;
         const auto visible = geometry.toCanvas.map(applyBrushClips(ink, layer, normalized, brushCutouts(layer, normalized)));
         if (!visible.contains(center) && (cursor.isEmpty() || !visible.intersects(cursor))) continue;

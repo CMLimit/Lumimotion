@@ -54,6 +54,23 @@ Item {
     }
     // Keep the draft in composition coordinates while the view changes size.
     function canvasPoint(x, y) { return Qt.point(x / canvasScale, y / canvasScale) }
+    function constrainedPoint(origin, point, square) {
+        const dx = point.x - origin.x, dy = point.y - origin.y
+        if (square) {
+            const side = Math.max(Math.abs(dx), Math.abs(dy))
+            return Qt.point(origin.x + (dx < 0 ? -side : side), origin.y + (dy < 0 ? -side : side))
+        }
+        const step = Math.PI / 4, angle = Math.round(Math.atan2(dy, dx) / step) * step
+        const length = dx * Math.cos(angle) + dy * Math.sin(angle)
+        return Qt.point(origin.x + length * Math.cos(angle), origin.y + length * Math.sin(angle))
+    }
+    function shapePoint(point, modifiers) {
+        return (modifiers & Qt.ShiftModifier) ? constrainedPoint(dragStart, point, tool !== "line") : point
+    }
+    function nextNode(point, modifiers) {
+        return nodes.length && (modifiers & Qt.ShiftModifier) && (penMode || polygonMode)
+            ? constrainedPoint(nodes[nodes.length - 1], point, false) : point
+    }
     function world(p) { return controller.worldFromCanvas(p.x, p.y) }
     function nearStart(p) { return nodes.length >= 3 && Math.hypot(p.x - nodes[0].x, p.y - nodes[0].y) * screenScale <= 11 }
     function finish(closed) {
@@ -144,7 +161,8 @@ Item {
         anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.CrossCursor
         onPressed: mouse => {
             overlay.forceActiveFocus()
-            const position = overlay.canvasPoint(mouse.x, mouse.y)
+            const raw = overlay.canvasPoint(mouse.x, mouse.y)
+            const position = overlay.nearStart(raw) ? raw : overlay.nextNode(raw, mouse.modifiers)
             overlay.pointer = position; overlay.dragStart = position; overlay.closedOnPress = false
             if (overlay.shapeMode) overlay.shapeDragging = true
             else if (overlay.textMode) {
@@ -171,14 +189,17 @@ Item {
         }
         onPositionChanged: mouse => {
             const position = overlay.canvasPoint(mouse.x, mouse.y)
-            overlay.pointer = !pressed && overlay.nearStart(position) ? Qt.point(overlay.nodes[0].x, overlay.nodes[0].y) : position
+            overlay.pointer = overlay.shapeDragging ? overlay.shapePoint(position, mouse.modifiers)
+                : !pressed && overlay.nearStart(position) ? Qt.point(overlay.nodes[0].x, overlay.nodes[0].y)
+                : !pressed ? overlay.nextNode(position, mouse.modifiers) : position
             if (pressed && overlay.erasing) overlay.eraseTo(position)
             if (pressed && overlay.brushMode && overlay.nodeDragging && overlay.nodes.length) {
                 const points = overlay.nodes.slice(), last = points[points.length - 1]
                 if (points.length < 512 && Math.hypot(position.x - last.x, position.y - last.y) * overlay.screenScale >= 2) { points.push({x: position.x, y: position.y, inX: 0, inY: 0, outX: 0, outY: 0}); overlay.nodes = points }
             } else if (pressed && overlay.nodeDragging && overlay.nodes.length) {
                 const points = overlay.nodes.slice(), index = overlay.closedOnPress ? 0 : points.length - 1, last = Object.assign({}, points[index])
-                last.outX = position.x - overlay.dragStart.x; last.outY = position.y - overlay.dragStart.y
+                const handle = (mouse.modifiers & Qt.ShiftModifier) ? overlay.constrainedPoint(overlay.dragStart, position, false) : position
+                last.outX = handle.x - overlay.dragStart.x; last.outY = handle.y - overlay.dragStart.y
                 last.inX = -last.outX; last.inY = -last.outY; points[index] = last; overlay.nodes = points
             }
             preview.requestPaint()
@@ -199,7 +220,7 @@ Item {
             overlay.endEraser()
             if (overlay.shapeDragging) {
                 overlay.shapeDragging = false
-                const end = overlay.canvasPoint(mouse.x, mouse.y)
+                const end = overlay.shapePoint(overlay.canvasPoint(mouse.x, mouse.y), mouse.modifiers)
                 overlay.controller.createShapeAtCanvasPosition(overlay.tool,
                     overlay.dragStart.x, overlay.dragStart.y, end.x, end.y)
             }

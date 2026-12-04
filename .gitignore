@@ -43,6 +43,7 @@ compile_commands.json
 *.log
 
 # 本地工程和导出文件，保留可移植的角色测试工程
+/tests/testproject/
 *.luma
 !/test-media/character-face.luma
 !/test-media/character-grouped.luma

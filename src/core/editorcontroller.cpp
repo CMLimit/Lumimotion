@@ -28,6 +28,15 @@
 namespace {
 constexpr int MaxRecentProjects = 20;
 constexpr auto RecentProjectsKey = "projects/recentPaths";
+
+QVariantList vectorPoints(const Layer &layer) {
+    QVariantList points;
+    for (int i = 0; i < layer.pathPoints.size(); ++i) {
+        const QPointF point = layer.pathPoints.at(i), in = layer.pathInHandles.value(i), out = layer.pathOutHandles.value(i);
+        points.append(QVariantMap{{"x", point.x()}, {"y", point.y()}, {"inX", in.x()}, {"inY", in.y()}, {"outX", out.x()}, {"outY", out.y()}});
+    }
+    return points;
+}
 }
 
 EditorController::EditorController(QObject *parent, const QString &recoveryRoot)
@@ -112,6 +121,16 @@ EditorController::EditorController(QObject *parent, const QString &recoveryRoot)
 
 QObject *EditorController::cursorWarp() const { return m_cursorWarp; }
 void EditorController::setDrawingColor(const QColor &color) { if (color.isValid() && color != m_drawingColor) { m_drawingColor = color; emit drawingSettingsChanged(); } }
+void EditorController::setDrawingStrokeColor(const QColor &color) {
+    if (!color.isValid() || color == m_drawingStrokeColor) return;
+    m_drawingStrokeColor = color;
+    emit drawingSettingsChanged();
+}
+void EditorController::setDrawingStrokeWidth(double width) {
+    if (!PositionTrack::validValue("strokeWidth", {width, 0}) || width == m_drawingStrokeWidth) return;
+    m_drawingStrokeWidth = width;
+    emit drawingSettingsChanged();
+}
 void EditorController::setBrushWidth(int width) { width = qBound(1, width, 500); if (width != m_brushWidth) { m_brushWidth = width; emit drawingSettingsChanged(); } }
 void EditorController::beginContinuousEdit() { if (!m_continuousEdit) { m_continuousEdit = true; m_continuousRemembered = false; } }
 void EditorController::endContinuousEdit() {
@@ -135,6 +154,7 @@ void EditorController::appendArtwork(Layer layer, bool registerAsAsset, int inse
         m_layerIndices.insert(layer.id, index);
         m_project.layers.append(std::move(layer));
         indexAppendedTrack(index);
+        m_project.syncTrackNames();
     } else {
         m_project.layers.insert(insertIndex, std::move(layer));
         reindexLayers();
@@ -155,6 +175,7 @@ void EditorController::addCamera() {
     m_project.layers.append(camera);
     m_layerIndices.insert(camera.id, int(m_project.layers.size()) - 1);
     indexAppendedTrack(int(m_project.layers.size()) - 1);
+    m_project.syncTrackNames();
     m_cameraIndices.append(int(m_project.layers.size()) - 1);
     selectOnly(camera.id); emit projectChanged();
 }
@@ -535,7 +556,7 @@ bool EditorController::splitLayer(const QString &id, int frame) {
 bool EditorController::setPolygonSides(const QString &id, int sides) {
     Layer *layer = findLayer(id);
     if (!layer || isEffectivelyLocked(*layer) || layer->type != QLatin1String("polygon") || sides < 3 || sides > 64 || sides == layer->polygonSides) return false;
-    remember(); findLayer(id)->polygonSides = sides; emit projectChanged(); return true;
+    remember(); layer = findLayer(id); layer->polygonSides = sides; syncArtworkAsset(*layer); notifyLayerUpdate(id); return true;
 }
 
 bool EditorController::setVectorPoint(const QString &id, int index, double x, double y) {
@@ -545,7 +566,7 @@ bool EditorController::setVectorPoint(const QString &id, int index, double x, do
         || layer->pathPoints.at(index) == QPointF(x, y)) return false;
     const QPointF in = layer->pathInHandles.at(index), out = layer->pathOutHandles.at(index);
     if (std::abs(x + in.x()) > 8 || std::abs(y + in.y()) > 8 || std::abs(x + out.x()) > 8 || std::abs(y + out.y()) > 8) return false;
-    remember(); findLayer(id)->pathPoints[index] = QPointF(x, y); emit projectChanged(); return true;
+    remember(); layer = findLayer(id); layer->pathPoints[index] = QPointF(x, y); syncArtworkAsset(*layer); notifyLayerUpdate(id); return true;
 }
 
 bool EditorController::setVectorHandle(const QString &id, int index, bool incoming, double x, double y) {
@@ -556,7 +577,7 @@ bool EditorController::setVectorHandle(const QString &id, int index, bool incomi
     if ((incoming ? layer->pathInHandles.at(index) : layer->pathOutHandles.at(index)) == offset) return false;
     remember(); layer = findLayer(id);
     (incoming ? layer->pathInHandles : layer->pathOutHandles)[index] = offset;
-    emit projectChanged(); return true;
+    syncArtworkAsset(*layer); notifyLayerUpdate(id); return true;
 }
 
 bool EditorController::setVectorSmooth(const QString &id, int index, bool smooth) {
@@ -575,7 +596,7 @@ bool EditorController::setVectorSmooth(const QString &id, int index, bool smooth
     }
     if (in == layer->pathInHandles.at(index) && out == layer->pathOutHandles.at(index)) return false;
     remember(); layer = findLayer(id); layer->pathInHandles[index] = in; layer->pathOutHandles[index] = out;
-    emit projectChanged(); return true;
+    syncArtworkAsset(*layer); notifyLayerUpdate(id); return true;
 }
 
 bool EditorController::insertVectorPoint(const QString &id, int afterIndex) {
@@ -590,7 +611,7 @@ bool EditorController::insertVectorPoint(const QString &id, int afterIndex) {
     layer->pathOutHandles[afterIndex] = a - p0; layer->pathInHandles[next] = c - p3;
     layer->pathPoints.insert(afterIndex + 1, point);
     layer->pathInHandles.insert(afterIndex + 1, d - point); layer->pathOutHandles.insert(afterIndex + 1, e - point);
-    emit projectChanged(); return true;
+    syncArtworkAsset(*layer); notifyLayerUpdate(id); return true;
 }
 
 bool EditorController::removeVectorPoint(const QString &id, int index) {
@@ -598,7 +619,7 @@ bool EditorController::removeVectorPoint(const QString &id, int index) {
     if (!layer || isEffectivelyLocked(*layer) || layer->type != QLatin1String("path") || index < 0 || index >= layer->pathPoints.size() || layer->pathPoints.size() <= (layer->pathClosed ? 3 : 2)) return false;
     remember(); layer = findLayer(id);
     layer->pathPoints.removeAt(index); layer->pathInHandles.removeAt(index); layer->pathOutHandles.removeAt(index);
-    emit projectChanged(); return true;
+    syncArtworkAsset(*layer); notifyLayerUpdate(id); return true;
 }
 
 bool EditorController::setLayerAnchor(const QString &id, double x, double y) {
@@ -842,6 +863,14 @@ QVariantMap EditorController::projectedLayerAtTime(const QString &id, double tim
         {"visible", projected.visible && isEffectivelyVisible(layer)}};
     if (layer.type == "path")
         result.insert("drawProgress", PositionTrack::value(layer, "drawProgress", time).x());
+    if (!layer.animation.isEmpty()) {
+        for (const QString &property : {QStringLiteral("fillColor"), QStringLiteral("strokeColor")}) {
+            if (!keysFor(layer, property).isEmpty())
+                result.insert(property, PositionTrack::colorFromValue(PositionTrack::value(layer, property, time), true));
+        }
+        if (!keysFor(layer, QStringLiteral("strokeWidth")).isEmpty())
+            result.insert("strokeWidth", PositionTrack::value(layer, QStringLiteral("strokeWidth"), time).x());
+    }
     if (camera) {
         const auto &fx = camera->effects;
         const double distance = depth - camera->z;
@@ -1016,7 +1045,7 @@ bool EditorController::allowsTrack(const Layer &layer, const QString &property) 
     if (property == "position" || property == "depth" || property == "rotation") return true;
     if (layer.type == "camera") return property == "fov" || PositionTrack::isCameraEffect(property);
     if (layer.type == "null") return property == "uniformScale";
-    return property == "scale" || property == "opacity";
+    return property == "scale" || property == "opacity" || PositionTrack::supportsAppearanceTrack(layer, property);
 }
 
 bool EditorController::setAudioMuted(const QString &id, bool muted) {
@@ -1069,24 +1098,39 @@ QVariantMap EditorController::propertyAtFrame(const QString &id, const QString &
     return {{"x", value.x()}, {"y", value.y()}};
 }
 
+QColor EditorController::appearanceColorAtFrame(const QString &id, const QString &property, int frame) const {
+    const int index = m_layerIndices.value(id, -1);
+    if (index < 0 || !PositionTrack::isAppearanceColor(property)) return {};
+    const auto &layer = m_project.layers.at(index);
+    return PositionTrack::colorFromValue(PositionTrack::value(layer, property, frameTimeMs(qBound(0, frame, maxFrame()))), true);
+}
+
+std::optional<double> EditorController::propertyEditTime(const Layer &layer, const QVector<PositionKeyframe> &keys) const {
+    const double time = frameTimeMs(m_currentFrame);
+    if (keys.isEmpty()) return time;
+    if (time < layer.startMs || time >= layer.endMs) return {};
+    const int index = keyIndexAtFrame(layer, keys, m_currentFrame);
+    return index >= 0 ? keys.at(index).timeMs : time;
+}
+
+void EditorController::writePropertyValue(Layer &layer, const QString &property, double time, const QPointF &value) {
+    if (keysFor(layer, property).isEmpty()) PositionTrack::setBase(layer, property, value);
+    else PositionTrack::setKey(editKeys(layer, property), time, value);
+}
+
 bool EditorController::editAnimatedProperty(const QString &id, const QString &property, double x, double y) {
     Layer *layer = findLayer(id);
     if (!layer || isEffectivelyLocked(*layer) || !allowsTrack(*layer, property)
         || !PositionTrack::validValue(*layer, property, {x, y})) return false;
-    double time = frameTimeMs(m_currentFrame);
-    const auto &keys = keysFor(*layer, property);
-    const bool animated = !keys.isEmpty();
-    if (animated) {
-        if (time < layer->startMs || time >= layer->endMs) return false;
-        const int index = keyIndexAtFrame(*layer, keys, m_currentFrame);
-        if (index >= 0) time = keys.at(index).timeMs;
-    }
+    const auto time = propertyEditTime(*layer, keysFor(*layer, property));
     const QPointF value(x, y);
-    if (PositionTrack::value(*layer, property, time) == value) return false;
+    if (!time || PositionTrack::value(*layer, property, *time) == value) return false;
+    const bool changesArtwork = keysFor(*layer, property).isEmpty()
+        && (PositionTrack::supportsAppearanceTrack(*layer, property) || property == "scale");
     remember();
     layer = findLayer(id);
-    if (animated) PositionTrack::setKey(editKeys(*layer, property), time, value);
-    else PositionTrack::setBase(*layer, property, value);
+    writePropertyValue(*layer, property, *time, value);
+    if (changesArtwork) syncArtworkAsset(*layer);
     notifyLayerUpdate(id);
     return true;
 }
@@ -1118,12 +1162,64 @@ bool EditorController::setPropertyKeyEasing(const QString &id, const QString &pr
     if (track.at(key).easing == easing) return true;
     remember();
     editKeys(*findLayer(id), property)[key].easing = easing;
-    emit projectChanged();
+    notifyLayerUpdate(id);
     return true;
 }
 
 double EditorController::easingProgress(const QString &easing, double progress) const {
     return PositionTrack::easedProgress(easing, qBound(0.0, progress, 1.0));
+}
+
+QVariantList EditorController::easingPresets() const {
+    return PositionTrack::easingPresets();
+}
+
+QVariantList EditorController::propertyCurveSamples(const QString &id, const QString &property,
+                                                     double startMs, double endMs, int steps) const {
+    const int index = m_layerIndices.value(id, -1);
+    if (index < 0 || !std::isfinite(startMs) || !std::isfinite(endMs)) return {};
+    const Layer &layer = m_project.layers.at(index);
+    const auto &keys = keysFor(layer, property);
+    if (keys.size() < 2 || !allowsTrack(layer, property)) return {};
+    startMs = qMax(startMs, double(layer.startMs));
+    endMs = qMin(endMs, double(layer.endMs));
+    if (startMs >= endMs) return {};
+
+    steps = qBound(2, steps, 512);
+    QList<double> times;
+    times.reserve(2 * steps + 1);
+    for (int i = 0; i <= steps; ++i) times.append(startMs + (endMs - startMs) * i / steps);
+    const auto first = std::lower_bound(keys.cbegin(), keys.cend(), startMs,
+        [](const PositionKeyframe &key, double time) { return key.timeMs < time; });
+    const auto last = std::lower_bound(first, keys.cend(), endMs,
+        [](const PositionKeyframe &key, double time) { return key.timeMs < time; });
+    // Keep visible corners exact at normal densities. At very dense zoom levels, cap work by pixel width.
+    if (last - first <= steps) {
+        for (auto key = first; key != last; ++key) times.append(key->timeMs);
+        std::sort(times.begin(), times.end());
+        times.erase(std::unique(times.begin(), times.end()), times.end());
+    }
+
+    const auto effect = LayerEffects::resolveTrack(layer, property);
+    const bool withAlpha = PositionTrack::isAppearanceColor(property);
+    const bool color = withAlpha || property == "fogColor" || (effect.parameter && effect.parameter->color);
+    const bool vector = property == "position" || property == "scale";
+    QVariantList samples;
+    samples.reserve(times.size());
+    for (double time : times) {
+        const auto value = PositionTrack::value(layer, property, time);
+        QVariantList point{time};
+        if (color) {
+            const auto rgba = PositionTrack::colorFromValue(value, withAlpha);
+            point.append(rgba.red()); point.append(rgba.green()); point.append(rgba.blue());
+            if (withAlpha) point.append(rgba.alpha());
+        } else {
+            point.append(value.x());
+            if (vector) point.append(value.y());
+        }
+        samples.append(QVariant::fromValue(point));
+    }
+    return samples;
 }
 
 bool EditorController::togglePropertyKey(const QString &id, const QString &property, int frame) {
@@ -1247,6 +1343,29 @@ bool EditorController::restoreRecovery(const QString &path) {
     return true;
 }
 
+void EditorController::syncArtworkAsset(const Layer &layer) {
+    if (layer.assetId.isEmpty() || layer.hasLinkedFile() || !layer.hasArtwork()) return;
+    const auto &assets = std::as_const(m_project.assets);
+    const auto found = std::find_if(assets.cbegin(), assets.cend(),
+        [&layer](const Layer &asset) { return asset.id == layer.assetId; });
+    if (found == assets.cend()) return;
+    Layer &asset = m_project.assets[found - assets.cbegin()];
+    asset.color = layer.color;
+    asset.strokeColor = layer.strokeColor;
+    asset.strokeWidth = layer.strokeWidth;
+    asset.width = layer.width;
+    asset.height = layer.height;
+    asset.polygonSides = layer.polygonSides;
+    asset.pathPoints = layer.pathPoints;
+    asset.pathInHandles = layer.pathInHandles;
+    asset.pathOutHandles = layer.pathOutHandles;
+    asset.text = layer.text;
+    asset.fontSize = layer.fontSize;
+    asset.bitmap = layer.bitmap;
+    asset.bitmapBounds = layer.bitmapBounds;
+    emit assetsChanged();
+}
+
 QVariantList EditorController::assets() const {
     QVariantList result;
     result.reserve(m_project.assets.size());
@@ -1260,7 +1379,12 @@ QVariantList EditorController::assets() const {
             {"previewUrl", asset.type == "video" ? MediaSource::thumbnailUrl(safePath)
                              : asset.isMedia() ? QString() : MediaSafety::previewUrl(safePath, asset.type == "svg")},
             {"missing", linkedFile && (safePath.isEmpty() || !QFileInfo(safePath).isFile())},
-            {"brushStroke", asset.brushStroke}, {"polygonSides", asset.polygonSides}});
+            {"brushStroke", asset.brushStroke}, {"polygonSides", asset.polygonSides},
+            {"width", asset.width}, {"height", asset.height}, {"pathClosed", asset.pathClosed},
+            {"pathPoints", vectorPoints(asset)}, {"strokeColor", asset.strokeColor}, {"strokeWidth", asset.strokeWidth},
+            {"text", asset.text}, {"bitmapId", asset.bitmap ? asset.bitmap->id : QString()},
+            {"bitmapWidth", asset.bitmap ? asset.bitmap->thumbnail.width() : 0},
+            {"bitmapHeight", asset.bitmap ? asset.bitmap->thumbnail.height() : 0}});
     }
     return result;
 }
@@ -1303,13 +1427,8 @@ EditorController::LinkedLayerView EditorController::linkedLayerView(const Layer 
 QVariantMap EditorController::layerViewData(const Layer &layer, const LinkedLayerView &source) const {
     QVariantList keyTimes;
     QVariantMap propertyKeys;
-    QVariantList points;
     QVariantList maskPoints;
     for (const QPointF &point : layer.maskPoints) maskPoints.append(QVariantMap{{"x", point.x()}, {"y", point.y()}});
-    for (int i = 0; i < layer.pathPoints.size(); ++i) {
-        const QPointF point = layer.pathPoints.at(i), in = layer.pathInHandles.value(i), out = layer.pathOutHandles.value(i);
-        points.append(QVariantMap{{"x", point.x()}, {"y", point.y()}, {"inX", in.x()}, {"inY", in.y()}, {"outX", out.x()}, {"outY", out.y()}});
-    }
     for (const PositionKeyframe &key : layer.positionKeys) keyTimes.append(key.timeMs);
     propertyKeys.insert("position", keyTimes);
     for (auto track = layer.animation.cbegin(); track != layer.animation.cend(); ++track) {
@@ -1319,10 +1438,11 @@ QVariantMap EditorController::layerViewData(const Layer &layer, const LinkedLaye
     }
     const auto pivot = layer.placement.map({layer.x, layer.y});
     return {{"id", layer.id}, {"name", layer.name}, {"type", layer.type}, {"groupId", layer.groupId}, {"parentId", layer.parentId},
-        {"trackId", layer.timelineTrackId()},
+        {"trackId", layer.timelineTrackId()}, {"trackName", m_project.trackNames.value(layer.timelineTrackId(), layer.name)},
         {"collapsed", layer.collapsed}, {"hiddenInTimeline", hiddenInTimeline(layer)},
         {"groupX", pivot.x()}, {"groupY", pivot.y()}, {"groupScale", layer.placement.scale}, {"groupAngle", layer.placement.angle},
         {"x", layer.x}, {"y", layer.y}, {"width", layer.width}, {"height", layer.height},
+        {"hasEditableFill", layer.hasEditableFill()}, {"hasEditableStroke", layer.hasEditableStroke()},
         {"color", layer.color}, {"strokeColor", layer.strokeColor}, {"strokeWidth", layer.strokeWidth}, {"pathClosed", layer.pathClosed}, {"visible", layer.visible}, {"effectiveVisible", isEffectivelyVisible(layer)}, {"locked", isEffectivelyLocked(layer)}, {"ownLocked", layer.locked}, {"rotation", layer.rotation}, {"text", layer.text}, {"fontSize", layer.fontSize}, {"positionKeys", keyTimes},
         {"depth", layer.depth}, {"fov", layer.fov}, {"perspective", layer.perspective},
         {"focusDistance", layer.effects.focusDistance}, {"focusRange", layer.effects.focusRange},
@@ -1339,7 +1459,8 @@ QVariantMap EditorController::layerViewData(const Layer &layer, const LinkedLaye
         {"clippedBrush", layer.isVectorBrush() && (!layer.maskPoints.isEmpty() || !layer.brushSelection.isEmpty() || !layer.brushErasures.isEmpty())},
         {"brushSelection", QVariant::fromValue(layer.brushSelection)},
         {"brushErasures", QVariant::fromValue(layer.brushErasures)},
-        {"polygonSides", layer.polygonSides}, {"pathPoints", points},
+        {"polygonSides", layer.polygonSides}, {"pathPoints", vectorPoints(layer)},
+        {"bitmapId", layer.bitmap ? layer.bitmap->id : QString()}, {"bitmapBounds", layer.bitmapBounds},
         {"propertyKeys", propertyKeys}, {"opacity", layer.opacity},
         {"sourceUrl", source.sourceUrl},
         {"previewUrl", source.previewUrl},
@@ -1359,6 +1480,11 @@ void EditorController::notifyLayerUpdate(const QString &id) {
 Layer *EditorController::findLayer(const QString &id) {
     const int index = m_layerIndices.value(id, -1);
     return index >= 0 && index < m_project.layers.size() ? &m_project.layers[index] : nullptr;
+}
+
+const Layer *EditorController::findLayer(const QString &id) const {
+    const int index = m_layerIndices.value(id, -1);
+    return index >= 0 && index < m_project.layers.size() ? &m_project.layers.at(index) : nullptr;
 }
 
 bool EditorController::isEffectivelyLocked(const Layer &layer) const {
@@ -1384,6 +1510,7 @@ void EditorController::reindexLayers() {
     }
     for (int i = 0; i < m_project.layers.size(); ++i)
         if (m_project.layers.at(i).type == QLatin1String("camera") && isEffectivelyVisible(m_project.layers.at(i))) m_cameraIndices.append(i);
+    m_project.syncTrackNames();
 }
 
 void EditorController::indexAppendedTrack(int layerIndex) {
@@ -1411,6 +1538,8 @@ void EditorController::addShape(const QString &type) {
     Layer layer;
     layer.type = type;
     layer.color = m_drawingColor;
+    layer.strokeColor = m_drawingStrokeColor;
+    layer.strokeWidth = m_drawingStrokeWidth;
     const QString name = type == QLatin1String("rectangle") ? QStringLiteral("矩形 ") : type == QLatin1String("ellipse") ? QStringLiteral("圆形 ") : type == QLatin1String("polygon") ? QStringLiteral("多边形 ") : QStringLiteral("矢量路径 ");
     layer.name = name
         + QString::number(m_project.layers.size() + 1);
@@ -1427,10 +1556,35 @@ void EditorController::addShape(const QString &type) {
 
 bool EditorController::setLayerStroke(const QString &id, const QColor &color, double width) {
     Layer *layer = findLayer(id);
-    if (!layer || isEffectivelyLocked(*layer) || layer->type == QLatin1String("camera") || layer->type == QLatin1String("group") || layer->type == QLatin1String("image") || layer->type == QLatin1String("svg") || layer->type == QLatin1String("text") || !color.isValid()
-        || !std::isfinite(width) || width < 0 || width > 10000 || (layer->strokeColor == color && layer->strokeWidth == width)) return false;
-    remember(); layer = findLayer(id); layer->strokeColor = color; layer->strokeWidth = width;
-    emit projectChanged(); return true;
+    const QString colorTrack = QStringLiteral("strokeColor"), widthTrack = QStringLiteral("strokeWidth");
+    const QPointF thickness(width, 0);
+    if (!layer || isEffectivelyLocked(*layer) || !layer->hasEditableStroke() || !color.isValid()
+        || !PositionTrack::validValue(widthTrack, thickness)) return false;
+    const auto colorTime = propertyEditTime(*layer, keysFor(*layer, colorTrack));
+    const auto widthTime = propertyEditTime(*layer, keysFor(*layer, widthTrack));
+    if (!colorTime || !widthTime) return false;
+    const auto rgba = PositionTrack::colorValue(color, true);
+    const bool colorChanged = PositionTrack::value(*layer, colorTrack, *colorTime) != rgba;
+    const bool widthChanged = PositionTrack::value(*layer, widthTrack, *widthTime) != thickness;
+    if (!colorChanged && !widthChanged) return false;
+    remember();
+    layer = findLayer(id);
+    if (colorChanged) writePropertyValue(*layer, colorTrack, *colorTime, rgba);
+    if (widthChanged) writePropertyValue(*layer, widthTrack, *widthTime, thickness);
+    if ((colorChanged && keysFor(*layer, colorTrack).isEmpty()) || (widthChanged && keysFor(*layer, widthTrack).isEmpty()))
+        syncArtworkAsset(*layer);
+    notifyLayerUpdate(id);
+    return true;
+}
+
+bool EditorController::setLayerStrokeColor(const QString &id, const QColor &color) {
+    if (!color.isValid()) return false;
+    const auto rgba = PositionTrack::colorValue(color, true);
+    return editAnimatedProperty(id, QStringLiteral("strokeColor"), rgba.x(), rgba.y());
+}
+
+bool EditorController::setLayerStrokeWidth(const QString &id, double width) {
+    return editAnimatedProperty(id, QStringLiteral("strokeWidth"), width);
 }
 
 bool EditorController::createPath(const QVariantList &points, bool closed) {
@@ -1458,9 +1612,10 @@ bool EditorController::createPathLayer(const QVariantList &points, bool closed, 
     Layer layer; layer.type = QStringLiteral("path");
     layer.name = QStringLiteral("矢量路径 ") + QString::number(m_project.layers.size() + 1);
     layer.width = width; layer.height = height; layer.x = minX + width / 2; layer.y = minY + height / 2;
-    layer.pathClosed = closed; layer.color = m_drawingColor; layer.strokeColor = m_drawingColor;
+    layer.pathClosed = closed; layer.color = m_drawingColor;
+    layer.strokeColor = brushStroke ? m_drawingColor : m_drawingStrokeColor;
     layer.brushStroke = brushStroke;
-    layer.strokeWidth = brushStroke ? m_brushWidth : (closed ? 0 : 4);
+    layer.strokeWidth = brushStroke ? m_brushWidth : (closed || m_drawingStrokeWidth > 0 ? m_drawingStrokeWidth : 4);
     for (int i = 0; i < positions.size(); ++i) {
         layer.pathPoints.append(QPointF((positions[i].x() - minX) / width, (positions[i].y() - minY) / height));
         layer.pathInHandles.append(QPointF(in[i].x() / width, in[i].y() / height));
@@ -1521,6 +1676,8 @@ bool EditorController::createDragShape(const QString &type, QPointF start, QPoin
     layer.name = (type == QLatin1String("rectangle") ? QStringLiteral("矩形 ") : type == QLatin1String("ellipse") ? QStringLiteral("椭圆 ") : type == QLatin1String("triangle") ? QStringLiteral("三角形 ") : QStringLiteral("多边形 ")) + QString::number(m_project.layers.size() + 1);
     layer.polygonSides = type == QLatin1String("triangle") ? 3 : 5;
     layer.color = m_drawingColor;
+    layer.strokeColor = m_drawingStrokeColor;
+    layer.strokeWidth = m_drawingStrokeWidth;
     layer.width = width; layer.height = height; layer.x = center.x(); layer.y = center.y();
     layer.rotation = toWorld.angle;
     appendArtwork(std::move(layer));
@@ -1545,7 +1702,8 @@ bool EditorController::sampleDrawingColor(const QImage &image, double x, double 
 bool EditorController::setLayerText(const QString &id, const QString &text, double fontSize) {
     Layer *layer = findLayer(id);
     if (!layer || isEffectivelyLocked(*layer) || layer->type != QLatin1String("text") || text.size() > maximumLayerTextLength() || !std::isfinite(fontSize) || fontSize < 1 || fontSize > 10000 || (layer->text == text && layer->fontSize == fontSize)) return false;
-    remember(); layer = findLayer(id); layer->text = text; layer->fontSize = fontSize; emit projectChanged(); return true;
+    remember(); layer = findLayer(id); layer->text = text; layer->fontSize = fontSize;
+    syncArtworkAsset(*layer); notifyLayerUpdate(id); return true;
 }
 
 bool EditorController::setLayerRotation(const QString &id, double rotation) {
@@ -1554,7 +1712,7 @@ bool EditorController::setLayerRotation(const QString &id, double rotation) {
 
 bool EditorController::setLayerMask(const QString &id, const QVariantList &canvasPoints) {
     Layer *layer = findLayer(id);
-    if (!layer || isEffectivelyLocked(*layer) || layer->type == QLatin1String("camera") || layer->type == QLatin1String("group") || canvasPoints.size() < 3 || canvasPoints.size() > 2048) return false;
+    if (!layer || isEffectivelyLocked(*layer) || !layer->hasArtwork() || canvasPoints.size() < 3 || canvasPoints.size() > 2048) return false;
     const QVariantMap projected = projectedLayer(id, m_currentFrame);
     if (!projected.value("visible").toBool()) return false;
     const double scale = projected.value("scale").toDouble();
@@ -1577,13 +1735,14 @@ bool EditorController::setLayerMask(const QString &id, const QVariantList &canva
         if (!std::isfinite(p.x()) || !std::isfinite(p.y()) || std::abs(p.x()) > 10000 || std::abs(p.y()) > 10000) return false;
         mask.append(p);
     }
-    remember(); findLayer(id)->maskPoints = mask; emit projectChanged(); return true;
+    if (layer->maskPoints == mask) return false;
+    remember(); findLayer(id)->maskPoints = std::move(mask); notifyLayerUpdate(id); return true;
 }
 
 bool EditorController::clearLayerMask(const QString &id) {
     Layer *layer = findLayer(id);
     if (!layer || isEffectivelyLocked(*layer) || layer->maskPoints.isEmpty()) return false;
-    remember(); findLayer(id)->maskPoints.clear(); emit projectChanged(); return true;
+    remember(); findLayer(id)->maskPoints.clear(); notifyLayerUpdate(id); return true;
 }
 
 void EditorController::toggleLock(const QString &id) {
@@ -1628,7 +1787,10 @@ bool EditorController::setLayerGeometry(const QString &id, double x, double y, d
     }
     if (sizeChanged) {
         if (hasScaleAnimation) PositionTrack::setKey(editKeys(*layer, "scale"), scaleTime, size);
-        else PositionTrack::setBase(*layer, "scale", size);
+        else {
+            PositionTrack::setBase(*layer, "scale", size);
+            syncArtworkAsset(*layer);
+        }
     }
     notifyLayerUpdate(id);
     return true;
@@ -1636,7 +1798,13 @@ bool EditorController::setLayerGeometry(const QString &id, double x, double y, d
 
 void EditorController::setLayerColor(const QString &id, const QColor &color) {
     Layer *layer = findLayer(id);
-    if (!layer || isEffectivelyLocked(*layer) || layer->type == QLatin1String("group") || !color.isValid() || layer->color == color) return;
+    if (!layer || isEffectivelyLocked(*layer) || layer->type == QLatin1String("group") || !color.isValid()) return;
+    if (layer->hasEditableFill()) {
+        const auto rgba = PositionTrack::colorValue(color, true);
+        editAnimatedProperty(id, QStringLiteral("fillColor"), rgba.x(), rgba.y());
+        return;
+    }
+    if (layer->color == color) return;
     remember();
     findLayer(id)->color = color;
     emit projectChanged();

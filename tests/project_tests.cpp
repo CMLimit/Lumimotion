@@ -41,6 +41,8 @@ private slots:
     void layerTimingLimitsVisibilityAndSurvivesReopening();
     void aSingleFrameLayerIsAllowed();
     void splitClipsShareOneTrackAndKeepTheirBoundary();
+    void trackNamesSurviveClipChangesAndProjectReopen();
+    void groupingTrackKeepsAllItsClipsOnOneTrack();
     void trackDropResolvesCollisionsAndKeepsAnimation();
     void trackOperationsKeepMembersTogether();
     void legacyTimelineRowsAndInvalidTracks();
@@ -94,6 +96,10 @@ private slots:
     void storageAndEditorShareProjectLimits();
     void propertyTracksSurviveTrimSplitAndReopen();
     void customEasingChangesOnlyIncomingInterval();
+    void easingPresetsAnimateAndReopen();
+    void appearanceKeysKeepFillAndStrokeIndependent();
+    void rasterizedImageEditsAreScopedAndPersistent();
+    void segmentedEasingEvaluatesAndReopens();
     void cameraCutAndAnimatedLensUseTheSameFrame();
     void defaultCameraFillsGapsAndPreservesOldProjects();
     void cameraEffectsFollowDepthAndPersist();
@@ -160,6 +166,7 @@ void ProjectTests::splitClipsShareOneTrackAndKeepTheirBoundary() {
     QCOMPARE(model->rowCount(), 1);
     const auto row = model->index(0, 0).data(Qt::UserRole).toMap();
     QCOMPARE(row.value("trackId").toString(), left);
+    QCOMPARE(row.value("name").toString(), QStringLiteral("图层1"));
     QCOMPARE(row.value("clips").toList().size(), 2);
     QVERIFY(!editor.setLayerTiming(left, 0, 1100));
     QVERIFY(!editor.setLayerTiming(right, 900, 5000));
@@ -173,6 +180,70 @@ void ProjectTests::splitClipsShareOneTrackAndKeepTheirBoundary() {
     QVERIFY(editor.projectedLayer(left, 35).value("visible").toBool());
     QVERIFY(!editor.projectedLayer(left, 36).value("visible").toBool());
     QVERIFY(editor.projectedLayer(right, 36).value("visible").toBool());
+}
+
+void ProjectTests::trackNamesSurviveClipChangesAndProjectReopen() {
+    QTemporaryDir directory;
+    EditorController editor(nullptr, directory.path());
+    editor.addShape("rectangle");
+    const auto track = editor.selectedId();
+    QVERIFY(editor.splitLayer(track, 30));
+    const auto secondClip = editor.selectedId();
+    QCOMPARE(editor.timelineRows().first().toMap().value("name").toString(), QStringLiteral("图层1"));
+    editor.addCamera();
+    QCOMPARE(editor.timelineRows().first().toMap().value("name").toString(), QStringLiteral("摄像机图层1"));
+    editor.addShape("ellipse");
+    QCOMPARE(editor.timelineRows().first().toMap().value("name").toString(), QStringLiteral("图层2"));
+    const auto rowName = [&](const QString &id) {
+        for (const auto &value : editor.timelineRows())
+            if (value.toMap().value("trackId") == id) return value.toMap().value("name").toString();
+        return QString{};
+    };
+    QVERIFY(editor.renameTrack(track, QStringLiteral("前景动作")));
+    QVERIFY(editor.renameLayer(secondClip, QStringLiteral("后半段")));
+    QCOMPARE(rowName(track), QStringLiteral("前景动作"));
+    QCOMPARE(editor.layers().first().toMap().value("name").toString(), QStringLiteral("矩形 1"));
+    QCOMPARE(editor.layers().at(1).toMap().value("name").toString(), QStringLiteral("后半段"));
+    QVERIFY(editor.separateClipTrack(track));
+    QCOMPARE(rowName(track), QStringLiteral("前景动作"));
+    const auto separated = editor.layers().at(1).toMap().value("trackId").toString();
+    QCOMPARE(rowName(separated), QStringLiteral("图层1"));
+    editor.undo();
+    QCOMPARE(editor.timelineRows().size(), 3);
+    QCOMPARE(rowName(track), QStringLiteral("前景动作"));
+    const auto url = QUrl::fromLocalFile(directory.filePath("track-names.luma"));
+    QVERIFY(editor.saveAs(url));
+    QVERIFY(editor.openProject(url));
+    QCOMPARE(rowName(track), QStringLiteral("前景动作"));
+    QCOMPARE(editor.layers().at(1).toMap().value("name").toString(), QStringLiteral("后半段"));
+}
+
+void ProjectTests::groupingTrackKeepsAllItsClipsOnOneTrack() {
+    QTemporaryDir directory;
+    EditorController editor(nullptr, directory.path());
+    editor.addShape("rectangle");
+    const auto track = editor.selectedId();
+    QVERIFY(editor.splitLayer(track, 30));
+    const auto tail = editor.selectedId();
+    editor.addShape("ellipse");
+    QVERIFY(editor.createGroupForSelected());
+    const auto group = editor.selectedId();
+    QVERIFY(editor.renameTrack(track, "Foreground"));
+    QVERIFY(editor.setTrackGroup(track, group));
+    const auto clips = editor.layers();
+    for (const auto &value : clips) {
+        const auto clip = value.toMap();
+        if (clip.value("id") != track && clip.value("id") != tail) continue;
+        QCOMPARE(clip.value("groupId").toString(), group);
+        QCOMPARE(clip.value("trackId").toString(), track);
+        QCOMPARE(clip.value("trackName").toString(), QString("Foreground"));
+    }
+    editor.undo();
+    for (const auto &value : editor.layers()) {
+        const auto clip = value.toMap();
+        if (clip.value("id") == track || clip.value("id") == tail)
+            QVERIFY(clip.value("groupId").toString().isEmpty());
+    }
 }
 
 void ProjectTests::trackDropResolvesCollisionsAndKeepsAnimation() {
@@ -263,7 +334,7 @@ void ProjectTests::trackOperationsKeepMembersTogether() {
     editor.selectTrackRow(first, false, false);
     QVERIFY(editor.duplicateSelectedLayers());
     QCOMPARE(model->rowCount(), 3);
-    const auto copyRow = model->index(2, 0).data(Qt::UserRole).toMap();
+    const auto copyRow = model->index(0, 0).data(Qt::UserRole).toMap();
     QVERIFY(copyRow.value("trackId").toString() != first);
     QCOMPARE(copyRow.value("clips").toList().size(), 2);
     QVERIFY(editor.createGroupForLayer(second));
@@ -886,6 +957,159 @@ void ProjectTests::customEasingChangesOnlyIncomingInterval() {
     QVERIFY(std::abs(opacity(15) - 87.5) < 0.001);
 }
 
+void ProjectTests::easingPresetsAnimateAndReopen() {
+    QTemporaryDir directory;
+    EditorController editor(nullptr, directory.path());
+    editor.addShape("rectangle");
+    const auto id = editor.selectedId();
+    QVERIFY(editor.togglePropertyKey(id, "depth", 0));
+    editor.seekFrame(60);
+    QVERIFY(editor.editAnimatedProperty(id, "depth", 100));
+    for (const QString &family : {QString("sine"), QString("quad"), QString("cubic"), QString("quart"),
+                                  QString("quint"), QString("expo"), QString("circ"), QString("elastic"),
+                                  QString("back"), QString("bounce")}) {
+        for (const QString &direction : {QString("in"), QString("out"), QString("in-out")}) {
+            const QString preset = family == "quad" ? "ease-" + direction : family + "-" + direction;
+            QVERIFY2(editor.setPropertyKeyEasing(id, "depth", 60, preset), qPrintable(preset));
+            QCOMPARE(editor.easingProgress(preset, 0), 0.0);
+            QCOMPARE(editor.easingProgress(preset, 1), 1.0);
+            QVERIFY(qAbs(editor.easingProgress(preset, 0.25) - 0.25) > 0.001);
+        }
+    }
+    QVERIFY(editor.setPropertyKeyEasing(id, "depth", 60, "cubic-in"));
+    QCOMPARE(editor.propertyAtFrame(id, "depth", 30).value("x").toDouble(), 12.5);
+    QVERIFY(editor.setPropertyKeyEasing(id, "depth", 60, "elastic-out"));
+    QVERIFY(editor.propertyAtFrame(id, "depth", 6).value("x").toDouble() > 100);
+    const auto path = QUrl::fromLocalFile(directory.filePath("presets.luma"));
+    QVERIFY(editor.saveAs(path));
+    QVERIFY(editor.openProject(path));
+    QCOMPARE(editor.propertyKeyEasing(id, "depth", 60), QString("elastic-out"));
+    QVERIFY(editor.propertyAtFrame(id, "depth", 6).value("x").toDouble() > 100);
+}
+
+void ProjectTests::appearanceKeysKeepFillAndStrokeIndependent() {
+    QTemporaryDir directory;
+    EditorController editor(nullptr, directory.path());
+    editor.addShape("rectangle");
+    const auto id = editor.selectedId();
+    const QColor startFill(255, 0, 0, 255), finishFill(0, 0, 255, 0), startStroke(16, 32, 48, 204);
+    editor.setLayerColor(id, startFill);
+    QVERIFY(editor.setLayerStroke(id, startStroke, 4));
+    QVERIFY(editor.togglePropertyKey(id, "fillColor", 0));
+    QVERIFY(editor.togglePropertyKey(id, "strokeColor", 0));
+    QVERIFY(editor.togglePropertyKey(id, "strokeWidth", 0));
+    editor.seekFrame(60);
+    editor.setLayerColor(id, finishFill);
+    QVERIFY(editor.hasPropertyKey(id, "fillColor", 60));
+    QVERIFY(!editor.hasPropertyKey(id, "strokeColor", 60));
+    QVERIFY(!editor.hasPropertyKey(id, "strokeWidth", 60));
+    const QColor finishStroke(160, 80, 0, 204);
+    QVERIFY(editor.setLayerStroke(id, finishStroke, 12));
+    const auto pose = [&] { return editor.projectedLayer(id, 30); };
+    QCOMPARE(pose().value("fillColor").value<QColor>(), QColor(128, 0, 128, 128));
+    QCOMPARE(pose().value("strokeColor").value<QColor>(), QColor(88, 56, 24, 204));
+    QCOMPARE(pose().value("strokeWidth").toDouble(), 8.0);
+    QCOMPARE(pose().value("opacity").toDouble(), 1.0);
+    editor.undo();
+    QCOMPARE(pose().value("strokeColor").value<QColor>(), startStroke);
+    QCOMPARE(pose().value("strokeWidth").toDouble(), 4.0);
+    QCOMPARE(pose().value("fillColor").value<QColor>(), QColor(128, 0, 128, 128));
+    editor.redo();
+    QVERIFY(editor.setPropertyKeyEasing(id, "fillColor", 60, "ease-in"));
+    QCOMPARE(pose().value("fillColor").value<QColor>(), QColor(191, 0, 64, 191));
+    QVERIFY(!editor.editAnimatedProperty(id, "fillColor", 0, 256));
+    const auto path = QUrl::fromLocalFile(directory.filePath("appearance.luma"));
+    QVERIFY(editor.saveAs(path));
+    QVERIFY(editor.openProject(path));
+    QCOMPARE(pose().value("fillColor").value<QColor>(), QColor(191, 0, 64, 191));
+    QCOMPARE(pose().value("strokeColor").value<QColor>(), QColor(88, 56, 24, 204));
+    QCOMPARE(pose().value("strokeWidth").toDouble(), 8.0);
+}
+
+void ProjectTests::rasterizedImageEditsAreScopedAndPersistent() {
+    QTemporaryDir directory;
+    QImage source(20, 20, QImage::Format_ARGB32);
+    source.fill(Qt::red);
+    const auto path = directory.filePath("source.png");
+    QVERIFY(source.save(path));
+    EditorController editor(nullptr, directory.path());
+    QVERIFY(editor.addImage(QUrl::fromLocalFile(path)));
+    const auto id = editor.selectedId();
+    QVERIFY(editor.setLayerGeometry(id, 100, 100, 20, 20));
+    const auto region = [](int x, int y) {
+        return QVariantList{QVariantMap{{"x", x}, {"y", y}}, QVariantMap{{"x", x + 10}, {"y", y}},
+            QVariantMap{{"x", x + 10}, {"y", y + 10}}, QVariantMap{{"x", x}, {"y", y + 10}}};
+    };
+    const auto selected = region(90, 90);
+    QVERIFY(editor.bitmapSelectionTarget(selected).isEmpty());
+    QVERIFY(!editor.deleteBitmapSelection(id, selected));
+    QVERIFY(editor.rasterizeImage(id));
+    QCOMPARE(editor.assets().size(), 2);
+    QCOMPARE(editor.assets().first().toMap().value("type").toString(), QString("image"));
+    QCOMPARE(editor.bitmapSelectionTarget(selected), id);
+    const auto rasterAsset = editor.assets().last().toMap().value("id").toString();
+    QVERIFY(editor.addAssetToCanvas(rasterAsset));
+    const auto copy = editor.selectedId();
+    const auto pixels = [&](int index) { return editor.bitmapImage(index == 0 ? id : copy); };
+    QVERIFY(editor.moveBitmapSelection(id, selected, -8, 0));
+    QCOMPARE(pixels(0).size(), QSize(28, 20));
+    QCOMPARE(pixels(0).pixelColor(1, 3), QColor(Qt::red));
+    QCOMPARE(pixels(0).pixelColor(12, 3).alpha(), 0);
+    QCOMPARE(pixels(0).pixelColor(24, 3), QColor(Qt::red));
+    QCOMPARE(pixels(1).pixelColor(4, 3), QColor(Qt::red));
+    QVERIFY(editor.deleteBitmapSelection(id, region(82, 90)));
+    QCOMPARE(pixels(0).pixelColor(1, 3).alpha(), 0);
+    editor.undo();
+    QCOMPARE(pixels(0).pixelColor(1, 3), QColor(Qt::red));
+    editor.redo();
+    QCOMPARE(pixels(0).pixelColor(1, 3).alpha(), 0);
+    const auto projectPath = QUrl::fromLocalFile(directory.filePath("bitmap.luma"));
+    QVERIFY(editor.saveAs(projectPath));
+    QVERIFY(editor.openProject(projectPath));
+    QCOMPARE(pixels(0).size(), QSize(28, 20));
+    QCOMPARE(pixels(0).pixelColor(1, 3).alpha(), 0);
+    QCOMPARE(pixels(1).pixelColor(4, 3), QColor(Qt::red));
+    QCOMPARE(QImage(path).pixelColor(4, 3), QColor(Qt::red));
+}
+
+void ProjectTests::segmentedEasingEvaluatesAndReopens() {
+    QTemporaryDir directory;
+    EditorController editor(nullptr, directory.path());
+    const QString original = "bezier:0.85,0.05,0.35,0.95";
+    const auto subdivided = editor.editableBezierEasing(original, 0.63);
+    QVERIFY(subdivided.startsWith("bezier-chain:"));
+    for (int i = 0; i <= 100; ++i) {
+        const double progress = i / 100.0;
+        QVERIFY(qAbs(editor.easingProgress(subdivided, progress) - editor.easingProgress(original, progress)) < 0.000001);
+    }
+    const auto converted = editor.editableBezierEasing("sine-in-out", 0.42);
+    QVERIFY(converted.startsWith("bezier-chain:"));
+    QVERIFY(qAbs(editor.easingProgress(converted, 0.75) - editor.easingProgress("sine-in-out", 0.75)) < 0.01);
+    editor.addShape("rectangle");
+    const auto id = editor.selectedId();
+    QVERIFY(editor.togglePropertyKey(id, "depth", 0));
+    editor.seekFrame(60);
+    QVERIFY(editor.editAnimatedProperty(id, "depth", 100));
+    const QString curve = "bezier-chain:0.1,0.25,0.3,0.75,0.4,0.9;0.6,0.9,0.8,1,1,1";
+    QVERIFY(editor.setPropertyKeyEasing(id, "depth", 60, curve));
+    const auto depth = [&](int frame) { return editor.propertyAtFrame(id, "depth", frame).value("x").toDouble(); };
+    QVERIFY(qAbs(depth(12) - 48.75) < 0.00001);
+    QCOMPARE(depth(24), 90.0);
+    QCOMPARE(depth(60), 100.0);
+    QVERIFY(!editor.setPropertyKeyEasing(id, "depth", 60, "bezier-chain:0.1,0,0.3,1,0.4,0.5;0.6,0.8,0.8,1,0.3,0.9;0.8,1,0.9,1,1,1"));
+    QVERIFY(!editor.setPropertyKeyEasing(id, "depth", 60, "bezier-chain:0.1,0,0.3,nan,0.4,0.5;0.6,0.8,0.8,1,1,1"));
+    QVERIFY(!editor.setPropertyKeyEasing(id, "depth", 60, "bezier-chain:0.1,0,0.3,1,0.4,0.5;0.2,0.8,0.8,1,1,1"));
+    QVERIFY(!editor.setPropertyKeyEasing(id, "depth", 60, "bezier-chain:0.2,0,0.8,1,0.9999999999999,1"));
+    editor.undo();
+    QCOMPARE(depth(24), 40.0);
+    editor.redo();
+    const auto path = QUrl::fromLocalFile(directory.filePath("easing-nodes.luma"));
+    QVERIFY(editor.saveAs(path));
+    QVERIFY(editor.openProject(path));
+    QCOMPARE(editor.propertyKeyEasing(id, "depth", 60), curve);
+    QVERIFY(qAbs(depth(12) - 48.75) < 0.00001);
+}
+
 void ProjectTests::propertyTracksSurviveTrimSplitAndReopen() {
     QTemporaryDir directory;
     EditorController editor(nullptr, directory.path());
@@ -1075,7 +1299,8 @@ void ProjectTests::insertingAndRemovingLayersPreservesExistingModelIndices() {
     auto *canvas = editor.layerModel();
     auto *timeline = editor.timelineModel();
     const QPersistentModelIndex canvasIndex(canvas->index(2, 0));
-    const QPersistentModelIndex timelineIndex(timeline->index(2, 0));
+    const QPersistentModelIndex timelineIndex(timeline->index(0, 0));
+    QCOMPARE(timelineIndex.data(Qt::UserRole).toMap().value("id").toString(), third);
     QSignalSpy canvasResets(canvas, &QAbstractItemModel::modelReset);
     QSignalSpy timelineResets(timeline, &QAbstractItemModel::modelReset);
     editor.selectLayer(second);
@@ -1083,14 +1308,14 @@ void ProjectTests::insertingAndRemovingLayersPreservesExistingModelIndices() {
     QCOMPARE(canvasResets.size(), 0);
     QCOMPARE(timelineResets.size(), 0);
     QCOMPARE(canvasIndex.row(), 1);
-    QCOMPARE(timelineIndex.row(), 1);
+    QCOMPARE(timelineIndex.row(), 0);
     QCOMPARE(canvasIndex.data(Qt::UserRole).toMap().value("id").toString(), third);
     QCOMPARE(timelineIndex.data(Qt::UserRole).toMap().value("id").toString(), third);
     QVERIFY(editor.splitLayer(first, 30));
     QCOMPARE(canvasResets.size(), 0);
     QCOMPARE(timelineResets.size(), 0);
     QCOMPARE(canvasIndex.row(), 2);
-    QCOMPARE(timelineIndex.row(), 1);
+    QCOMPARE(timelineIndex.row(), 0);
     QCOMPARE(canvasIndex.data(Qt::UserRole).toMap().value("id").toString(), third);
     editor.undo();
     QCOMPARE(canvasIndex.row(), 1);

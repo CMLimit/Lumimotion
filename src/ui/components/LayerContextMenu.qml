@@ -12,7 +12,9 @@ StyledMenu {
     property int frame: 0
     readonly property var layer: targetId ? controller.layers.find(item => item.id === targetId) : null
     readonly property bool trackScope: scope === "track"
-    readonly property bool editable: !!layer && !layer.locked && timeline.keyframeEditingEnabled
+    readonly property bool clipScope: !trackScope && !isGroup
+    readonly property bool editable: !!layer && timeline.keyframeEditingEnabled
+        && (trackScope ? !track?.dropLocked && !track?.locked : !layer.locked)
     readonly property bool canDelete: editable && controller.selectedIds.length > 0
         && !controller.layers.some(item => item.locked && controller.selectedIds.includes(item.id))
     readonly property bool isGroup: layer?.type === "group"
@@ -20,7 +22,11 @@ StyledMenu {
     readonly property bool hasArtwork: !!layer?.hasArtwork
     readonly property bool ownLocked: trackScope ? track?.ownLocked ?? false : layer?.ownLocked ?? false
     readonly property bool displayed: trackScope ? track?.visible ?? false : layer?.visible ?? false
-    readonly property bool hasKeyTracks: !!layer && (layer.type !== "audio" || layer.mediaHasAudio)
+    readonly property bool hasKeyTracks: isGroup || (trackScope
+        ? !!track?.clips?.some(clip => clip.type !== "audio" || clip.mediaHasAudio)
+        : !!layer && (layer.type !== "audio" || layer.mediaHasAudio))
+    readonly property real frameTime: frame * 1000 / controller.fps
+    readonly property bool clipVisibleAtFrame: !!layer?.effectiveVisible && frameTime >= layer.startMs && frameTime < layer.endMs
     objectName: trackScope ? "timelineLayerMenu" : scope === "canvas" ? "canvasLayerMenu" : "timelineClipMenu"
 
     function openFor(target, where, row, point) {
@@ -58,12 +64,21 @@ StyledMenu {
 
     StyledMenuItem {
         objectName: "layerContextProperties"; theme: menu.theme; text: "查看属性"
-        enabled: !!menu.layer
+        shown: !menu.trackScope || menu.isGroup; enabled: !!menu.layer
         onTriggered: menu.inspect("inspect")
     }
-    StyledMenuItem { theme: menu.theme; text: "重命名　F2"; enabled: menu.editable; onTriggered: menu.timeline.rename(menu.layer) }
-    StyledMenuItem { theme: menu.theme; text: "复制所选图层　Ctrl+J"; enabled: !!menu.layer; onTriggered: menu.controller.duplicateSelectedLayers() }
+    StyledMenuItem {
+        theme: menu.theme
+        text: menu.isGroup ? "重命名组" : menu.trackScope ? "重命名图层　F2" : "重命名片段"
+        enabled: menu.editable
+        onTriggered: menu.timeline.rename(menu.layer, menu.clipScope ? "clip" : "track")
+    }
+    StyledMenuItem {
+        theme: menu.theme; text: menu.clipScope ? "复制所选片段　Ctrl+J" : "复制所选图层　Ctrl+J"
+        enabled: !!menu.layer; onTriggered: menu.controller.duplicateSelectedLayers()
+    }
     StyledMenuItem { objectName: "createGroup"; theme: menu.theme; text: "为所选图层创建组　Ctrl+G"
+        shown: menu.trackScope && !menu.isGroup
         enabled: menu.timeline.canGroupSelection; onTriggered: menu.controller.createGroupForSelected() }
     StyledMenuItem {
         objectName: "layerContextVisibility"; theme: menu.theme; text: menu.displayed ? "隐藏" : "显示"; enabled: !!menu.layer
@@ -71,82 +86,95 @@ StyledMenu {
     }
     StyledMenuItem {
         objectName: "layerContextLock"; theme: menu.theme; text: menu.ownLocked ? "解锁" : "锁定"
-        enabled: !!menu.layer && (!menu.layer.locked || menu.ownLocked)
+        enabled: !!menu.layer && (!(menu.trackScope ? menu.track?.locked : menu.layer.locked) || menu.ownLocked)
         onTriggered: menu.trackScope ? menu.controller.toggleTrackLock(menu.layer.trackId) : menu.controller.toggleLock(menu.targetId)
     }
     StyledMenuItem {
         theme: menu.theme
         text: menu.isGroup ? (menu.layer.collapsed ? "展开组" : "折叠组")
-            : (menu.timeline.expandedLayers[menu.layer?.trackId] ? "收起属性轨道" : "展开属性轨道")
+            : menu.trackScope && menu.timeline.expandedLayers[menu.layer?.trackId] ? "收起片段关键帧" : "显示片段关键帧"
         enabled: menu.hasKeyTracks
         onTriggered: menu.isGroup ? menu.controller.setGroupCollapsed(menu.targetId, !menu.layer.collapsed)
-                                  : menu.timeline.toggleTracks(menu.layer.trackId)
+            : menu.trackScope ? menu.timeline.toggleTracks(menu.layer.trackId) : menu.timeline.showClipTracks(menu.layer)
     }
 
+    StyledMenuItem { theme: menu.theme; text: "图层上移"; shown: menu.trackScope || menu.isGroup
+        enabled: menu.editable; onTriggered: menu.timeline.moveTrackBy(menu.layer, -1) }
+    StyledMenuItem { theme: menu.theme; text: "图层下移"; shown: menu.trackScope || menu.isGroup
+        enabled: menu.editable; onTriggered: menu.timeline.moveTrackBy(menu.layer, 1) }
     StyledMenu {
-        theme: menu.theme; title: "时间与轨道"; enabled: menu.editable
-        StyledMenuItem { theme: menu.theme; text: "轨道上移"; onTriggered: menu.timeline.moveTrackBy(menu.layer, -1) }
-        StyledMenuItem { theme: menu.theme; text: "轨道下移"; onTriggered: menu.timeline.moveTrackBy(menu.layer, 1) }
-        StyledMenuItem { theme: menu.theme; text: "跳到片段开头"; visible: !menu.isGroup
+        objectName: "clipTimingMenu"
+        theme: menu.theme; title: "片段时间"; included: menu.clipScope; enabled: menu.editable
+        StyledMenuItem { theme: menu.theme; text: "跳到片段开头"
             onTriggered: menu.controller.seekFrame(Math.ceil(menu.layer.startMs * menu.controller.fps / 1000)) }
-        StyledMenuItem { theme: menu.theme; text: "跳到片段末帧"; visible: !menu.isGroup
+        StyledMenuItem { theme: menu.theme; text: "跳到片段末帧"
             onTriggered: menu.controller.seekFrame(Math.ceil(menu.layer.endMs * menu.controller.fps / 1000) - 1) }
         StyledMenuItem {
-            objectName: "layerContextSplit"; theme: menu.theme; text: "在播放头处拆分"; visible: !menu.isGroup
+            objectName: "layerContextSplit"; theme: menu.theme; text: "在播放头处拆分"
             enabled: menu.controller.canSplitLayer(menu.targetId, menu.frame)
             onTriggered: menu.controller.splitLayer(menu.targetId, menu.frame)
         }
-        StyledMenuItem { theme: menu.theme; text: "将起点对齐播放头"; visible: !menu.isGroup; onTriggered: menu.timeline.clipBoundary(menu.layer, true, false, menu.frame) }
-        StyledMenuItem { theme: menu.theme; text: "将末帧对齐播放头"; visible: !menu.isGroup; onTriggered: menu.timeline.clipBoundary(menu.layer, false, false, menu.frame) }
-        StyledMenuItem { theme: menu.theme; text: "将起点裁到播放头"; visible: !menu.isGroup; onTriggered: menu.timeline.clipBoundary(menu.layer, true, true, menu.frame) }
-        StyledMenuItem { theme: menu.theme; text: "将末帧裁到播放头"; visible: !menu.isGroup; onTriggered: menu.timeline.clipBoundary(menu.layer, false, true, menu.frame) }
+        StyledMenuItem { theme: menu.theme; text: "将起点对齐播放头"; onTriggered: menu.timeline.clipBoundary(menu.layer, true, false, menu.frame) }
+        StyledMenuItem { theme: menu.theme; text: "将末帧对齐播放头"; onTriggered: menu.timeline.clipBoundary(menu.layer, false, false, menu.frame) }
+        StyledMenuItem { theme: menu.theme; text: "将起点裁到播放头"; onTriggered: menu.timeline.clipBoundary(menu.layer, true, true, menu.frame) }
+        StyledMenuItem { theme: menu.theme; text: "将末帧裁到播放头"; onTriggered: menu.timeline.clipBoundary(menu.layer, false, true, menu.frame) }
     }
     StyledMenuItem {
         objectName: "separateClipTrack"; theme: menu.theme; text: "移到独立轨道"
-        visible: (menu.track?.clips?.length ?? 0) > 1; enabled: menu.editable
+        shown: menu.clipScope && (menu.track?.clips?.length ?? 0) > 1; enabled: menu.editable
         onTriggered: menu.controller.separateClipTrack(menu.targetId)
     }
 
     StyledMenu {
-        theme: menu.theme; title: "分组与父级"; enabled: menu.editable
-        ChoicesMenu { title: "移入组"; choices: menu.layer ? menu.timeline.groups : []; selectedValue: menu.layer?.groupId ?? ""
-            enabled: !menu.isGroup && choices.length > 0; onChosen: item => menu.controller.setLayerGroup(menu.targetId, item.id) }
-        StyledMenuItem { theme: menu.theme; text: "移出组"; enabled: !!menu.layer?.groupId; onTriggered: menu.controller.setLayerGroup(menu.targetId, "") }
-        StyledMenuItem { theme: menu.theme; text: "解散组"; enabled: menu.isGroup; onTriggered: menu.controller.ungroup(menu.targetId) }
-        ChoicesMenu { title: "父级"; choices: menu.layer ? menu.controller.layerParentOptions(menu.targetId) : []
-            selectedValue: menu.layer?.parentId ?? ""; enabled: choices.length > 1; onChosen: item => menu.controller.setLayerParent(menu.targetId, item.id) }
+        theme: menu.theme; title: "分组"; included: menu.trackScope && !menu.isGroup; enabled: menu.editable
+        ChoicesMenu {
+            title: "移入组"; choices: menu.timeline.groups; selectedValue: menu.track?.groupId ?? ""
+            enabled: choices.length > 0; onChosen: item => menu.controller.setTrackGroup(menu.track.trackId, item.id)
+        }
+        StyledMenuItem {
+            theme: menu.theme; text: "移出组"; enabled: !!menu.track?.groupId
+            onTriggered: menu.controller.setTrackGroup(menu.track.trackId, "")
+        }
+    }
+    StyledMenuItem { theme: menu.theme; text: "解散组"; shown: menu.isGroup; enabled: menu.editable
+        onTriggered: menu.controller.ungroup(menu.targetId) }
+    ChoicesMenu {
+        title: "父级"; included: menu.clipScope && menu.layer?.type !== "audio"
+        choices: included && menu.layer ? menu.controller.layerParentOptions(menu.targetId) : []
+        selectedValue: menu.layer?.parentId ?? ""; enabled: menu.editable && choices.length > 1
+        onChosen: item => menu.controller.setLayerParent(menu.targetId, item.id)
     }
 
     StyledMenuItem {
         objectName: "detachVideoAudioMenuItem"; theme: menu.theme; text: "分离音频"
-        visible: menu.layer?.type === "video" && !!menu.layer.mediaHasAudio
+        shown: menu.clipScope && menu.layer?.type === "video" && !!menu.layer.mediaHasAudio
         enabled: menu.editable && !menu.layer?.missing
         onTriggered: if (!menu.controller.detachVideoAudio(menu.targetId)) menu.timeline.mediaError()
     }
     StyledMenuItem {
-        objectName: "muteClipMenuItem"; theme: menu.theme; visible: !!menu.layer?.mediaHasAudio
+        objectName: "muteClipMenuItem"; theme: menu.theme; shown: menu.clipScope && !!menu.layer?.mediaHasAudio
         text: menu.layer?.audioMuted ? "取消静音" : "静音此片段"; enabled: menu.editable
         onTriggered: menu.controller.setAudioMuted(menu.targetId, !menu.layer.audioMuted)
     }
     StyledMenuItem {
         objectName: "audioFadesMenuItem"; theme: menu.theme; text: "渐入渐出…"
-        visible: !!menu.layer?.mediaHasAudio; enabled: menu.editable
+        shown: menu.clipScope && !!menu.layer?.mediaHasAudio; enabled: menu.editable
         onTriggered: menu.timeline.showAudioFades(menu.layer)
     }
     StyledMenuItem {
-        theme: menu.theme; text: "从播放头启用摄像机"; visible: menu.isCamera
+        theme: menu.theme; text: "从播放头启用摄像机"; shown: menu.clipScope && menu.isCamera
         enabled: menu.editable && !!menu.layer?.effectiveVisible; onTriggered: menu.controller.startCameraHere(menu.targetId)
     }
     StyledMenuItem {
         theme: menu.theme; text: menu.controller.defaultCameraId === menu.targetId ? "取消默认镜头" : "设为默认镜头"
-        visible: menu.isCamera; enabled: menu.editable
+        shown: menu.clipScope && menu.isCamera; enabled: menu.editable
         onTriggered: menu.controller.setDefaultCamera(menu.controller.defaultCameraId === menu.targetId ? "" : menu.targetId)
     }
 
     StyledMenu {
-        theme: menu.theme; title: "外观与路径"; enabled: menu.editable && menu.hasArtwork
-        StyledMenuItem { theme: menu.theme; text: "填充颜色…"; enabled: ["rectangle", "ellipse", "polygon", "path", "text"].includes(menu.layer?.type); onTriggered: menu.inspect("fill") }
-        StyledMenuItem { theme: menu.theme; text: "描边颜色…"; enabled: ["rectangle", "ellipse", "polygon", "path"].includes(menu.layer?.type); onTriggered: menu.inspect("stroke") }
+        theme: menu.theme; title: "外观与路径"; included: menu.clipScope && menu.hasArtwork; enabled: menu.editable
+        StyledMenuItem { theme: menu.theme; text: "填充颜色…"; enabled: !!menu.layer?.hasEditableFill && !menu.layer.locked; onTriggered: menu.inspect("fill") }
+        StyledMenuItem { theme: menu.theme; text: "描边颜色…"; enabled: !!menu.layer?.hasEditableStroke && !menu.layer.locked; onTriggered: menu.inspect("stroke") }
         StyledMenuItem { theme: menu.theme; text: "编辑路径锚点"; enabled: menu.layer?.type === "path"; onTriggered: menu.timeline.canvasLayerAction(menu.targetId, "anchors") }
         StyledMenuItem { theme: menu.theme; text: "转换为可编辑路径"; enabled: menu.layer?.type === "svg" && !menu.layer.missing
             onTriggered: if (!menu.controller.convertSvgToPath(menu.targetId)) menu.timeline.mediaError() }
@@ -157,11 +185,17 @@ StyledMenu {
             checkable: true; checked: !!menu.layer?.orientToPath
             onTriggered: menu.controller.setLayerPathGuide(menu.targetId, menu.layer.pathGuideId, checked) }
     }
+    StyledMenuItem {
+        objectName: "rasterizeImageMenuItem"; theme: menu.theme; text: "栅格化图片"
+        shown: menu.clipScope && menu.layer?.type === "image"; enabled: menu.editable && !menu.layer?.missing
+        onTriggered: if (!menu.controller.rasterizeImage(menu.targetId)) menu.timeline.mediaError()
+    }
     StyledMenu {
-        theme: menu.theme; title: "蒙版、混合与效果"; enabled: menu.editable && menu.hasArtwork
-        StyledMenuItem { theme: menu.theme; text: "应用选区蒙版"; enabled: menu.timeline.hasCanvasSelection
+        objectName: "clipCompositingMenu"
+        theme: menu.theme; title: "蒙版、混合与效果"; included: menu.clipScope && menu.hasArtwork; enabled: menu.editable
+        StyledMenuItem { theme: menu.theme; text: "应用选区蒙版"; enabled: menu.timeline.hasCanvasSelection && menu.clipVisibleAtFrame
             onTriggered: menu.timeline.canvasLayerAction(menu.targetId, "mask") }
-        StyledMenuItem { theme: menu.theme; text: "移除选区蒙版"; enabled: (menu.layer?.maskPoints?.length ?? 0) > 0
+        StyledMenuItem { objectName: "clipContextRemoveMask"; theme: menu.theme; text: "移除选区蒙版"; enabled: (menu.layer?.maskPoints?.length ?? 0) > 0
             onTriggered: menu.controller.clearLayerMask(menu.targetId) }
         ChoicesMenu {
             title: "蒙版源"; choices: menu.layer ? menu.controller.layerMatteOptions(menu.targetId) : []
@@ -172,7 +206,7 @@ StyledMenu {
             onTriggered: menu.controller.setLayerMatte(menu.targetId, menu.layer.matteId, checked, menu.layer.matteFeather) }
         ChoicesMenu { title: "混合模式"; choices: ["正常", "正片叠底", "滤色", "叠加"].map((name, id) => ({name, id: String(id)}))
             selectedValue: String(menu.layer?.blendMode ?? 0); onChosen: item => menu.controller.setLayerBlendMode(menu.targetId, Number(item.id)) }
-        ChoicesMenu { title: "添加图层效果"; choices: menu.hasArtwork ? menu.controller.layerEffectCatalog().map(effect => ({name: effect.label, id: effect.type})) : []
+        ChoicesMenu { title: "添加效果"; choices: menu.clipScope && menu.hasArtwork ? menu.controller.layerEffectCatalog().map(effect => ({name: effect.label, id: effect.type})) : []
             enabled: (menu.layer?.layerEffects?.length ?? 0) < menu.controller.maxLayerEffects
             onChosen: item => menu.controller.addLayerEffect(menu.targetId, item.id) }
         StyledMenuItem { theme: menu.theme; text: "复制全部效果"; enabled: (menu.layer?.layerEffects?.length ?? 0) > 0
@@ -181,8 +215,8 @@ StyledMenu {
             && (menu.layer?.layerEffects?.length ?? 0) < menu.controller.maxLayerEffects
             onTriggered: menu.controller.pasteLayerEffects(menu.targetId) }
     }
-    StyledMenuItem { theme: menu.theme; text: "重新关联素材…"; visible: !!menu.layer?.isMedia || ["image", "svg"].includes(menu.layer?.type)
+    StyledMenuItem { theme: menu.theme; text: "重新关联素材…"; shown: menu.clipScope && (!!menu.layer?.isMedia || ["image", "svg"].includes(menu.layer?.type))
         enabled: menu.editable; onTriggered: menu.inspect("relink") }
-    StyledMenuItem { objectName: "layerContextDelete"; theme: menu.theme; text: "删除所选图层"; destructive: true
+    StyledMenuItem { objectName: "layerContextDelete"; theme: menu.theme; text: menu.clipScope ? "删除所选片段" : "删除所选图层"; destructive: true
         enabled: menu.canDelete; onTriggered: menu.controller.removeSelected() }
 }

@@ -134,6 +134,7 @@ ApplicationWindow {
         ToolRail {
             id: toolRail
             theme: appTheme; controller: editor; activeTool: root.activeTool; toolHints: keyboardBindings.toolHints
+            mediaTools: mediaToolsDialog
             onToolSelected: tool => { root.activeTool = tool }
             onMediaError: dialogs.showError()
         }
@@ -143,7 +144,7 @@ ApplicationWindow {
             RowLayout {
                 Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 260; spacing: 1
 
-                AssetPanel { theme: appTheme; controller: editor; onMediaError: dialogs.showError() }
+                AssetPanel { theme: appTheme; controller: editor; mediaTools: mediaToolsDialog; onMediaError: dialogs.showError() }
 
                 PreviewPanel {
                     id: previewPanel
@@ -157,6 +158,10 @@ ApplicationWindow {
 
                 InspectorPanel {
                     id: inspector; theme: appTheme; controller: editor; selectedLayer: root.selectedLayer
+                    mediaTools: mediaToolsDialog
+                    hasCanvasSelection: previewPanel.hasCanvasSelection
+                    canApplySelectionMask: previewPanel.canApplySelectionMask
+                    onApplySelectionMaskRequested: clipId => previewPanel.applySelectionMask(clipId)
                     onMediaError: dialogs.showError()
                     onAudioFadesRequested: layer => timeline.showAudioFades(layer)
                 }
@@ -186,7 +191,11 @@ ApplicationWindow {
     }
 
     WindowDialogs { id: dialogs; owner: root; controller: editor; theme: appTheme }
-    ExportDialog { id: exportDialog; theme: appTheme; controller: editor; job: root.exportJob; viewport: previewPanel.outputCanvas }
+    ExportDialog {
+        id: exportDialog; theme: appTheme; controller: editor; job: root.exportJob
+        viewport: previewPanel.outputCanvas; mediaTools: mediaToolsDialog
+    }
+    MediaToolsDialog { id: mediaToolsDialog; theme: appTheme }
     FolderDialog {
         id: packageFolder
         title: "选择存放工程包的目录"

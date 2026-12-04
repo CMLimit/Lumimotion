@@ -47,10 +47,10 @@ Item {
         controller.brushWidth = Math.max(1, Math.min(500, controller.brushWidth + delta))
     }
     function selectNeighbor(direction) {
-        const layers = controller.layers.filter(layer => !layer.hiddenInTimeline)
-        const index = layers.findIndex(layer => layer.id === controller.selectedId)
-        const next = layers[Math.max(0, Math.min(layers.length - 1, index + direction))]
-        if (next) controller.selectLayer(next.id)
+        const rows = controller.timelineRows()
+        const index = rows.findIndex(layer => layer.trackId === host.selectedLayer?.trackId)
+        const next = rows[Math.max(0, Math.min(rows.length - 1, index + direction))]
+        if (next) controller.selectTrackRow(next.trackId, false, false)
     }
 
     readonly property var toolHints: ({move: "V", selectRect: "M", selectEllipse: "Shift+M", lasso: "L",
@@ -83,6 +83,8 @@ Item {
             command("循环切换图形工具", ["Shift+U"], () => cycle(["rectangle", "ellipse", "polygon", "triangle", "line", "freePolygon"])),
             command("全选画布", ["Ctrl+A"], () => preview.selectCanvas()),
             command("取消选区", ["Ctrl+D"], () => preview.clearSelection()),
+            command("删除选区内像素", ["Delete", "Backspace"], () => preview.deleteBitmapSelection(),
+                () => editing && preview.canEditBitmapSelection && !timelinePanel.keyframeSelectionFocused && !timelinePanel.beatMarkerFocused),
             command("应用选区蒙版", ["Ctrl+Shift+N"], () => preview.applySelectionMask(), () => editing && preview.canApplySelectionMask),
             command("缩小画笔或橡皮", ["["], () => brushSize(-1), () => editing && brushActive, true),
             command("增大画笔或橡皮", ["]"], () => brushSize(1), () => editing && brushActive, true),
@@ -90,24 +92,24 @@ Item {
             command("放大画布", ["Ctrl+=", "Ctrl++"], () => preview.zoomCanvas(1), undefined, true),
             command("缩小画布", ["Ctrl+-"], () => preview.zoomCanvas(-1), undefined, true)
         ]},
-        {title: "图层与关键帧", commands: [
+        {title: "图层、片段与关键帧", commands: [
             command("撤销", ["Ctrl+Z"], () => controller.undo()),
             command("重做", ["Ctrl+Shift+Z", "Ctrl+Y"], () => controller.redo()),
-            command("复制所选图层", ["Ctrl+J"], () => { preview.endEraser(); controller.duplicateSelectedLayers() }, () => editing && selected),
-            command("删除所选图层", ["Delete"], () => controller.removeSelected(), () => editing && host.activeTool === "move"
-                && toolbar.canDeleteSelection && !timelinePanel.keyframeSelectionFocused && !timelinePanel.beatMarkerFocused),
+            command("复制所选", ["Ctrl+J"], () => { preview.endEraser(); controller.duplicateSelectedLayers() }, () => editing && selected),
+            command("删除所选", ["Delete"], () => controller.removeSelected(), () => editing && host.activeTool === "move"
+                && !preview.hasCanvasSelection && toolbar.canDeleteSelection && !timelinePanel.keyframeSelectionFocused && !timelinePanel.beatMarkerFocused),
             command("重命名图层", ["F2"], () => { preview.endEraser(); timelinePanel.rename(host.selectedLayer) },
                 () => editing && selected && !host.selectedLayer.locked),
             command("创建组", ["Ctrl+G"], () => { preview.endEraser(); controller.createGroupForSelected() }, () => editing && timelinePanel.canGroupSelection),
             command("解散所选组", ["Ctrl+Shift+G"], () => controller.ungroup(controller.selectedId),
                 () => editing && host.selectedLayer?.type === "group" && !host.selectedLayer.locked),
-            command("锁定或解锁当前图层", ["Ctrl+L"], () => controller.toggleLock(controller.selectedId), () => editing && selected),
-            command("显示或隐藏当前图层", ["Ctrl+Alt+Shift+V"], () => controller.toggleVisibility(controller.selectedId), () => editing && selected),
+            command("锁定或解锁当前片段或组", ["Ctrl+L"], () => controller.toggleLock(controller.selectedId), () => editing && selected),
+            command("显示或隐藏当前片段或组", ["Ctrl+Alt+Shift+V"], () => controller.toggleVisibility(controller.selectedId), () => editing && selected),
             command("选择所有可见图层行", ["Ctrl+Alt+A"], () => controller.selectAllLayers()),
             command("取消图层选择", ["Ctrl+Shift+A"], () => controller.selectLayer("")),
             command("选择上一图层", ["Ctrl+Up"], () => selectNeighbor(-1), undefined, true),
             command("选择下一图层", ["Ctrl+Down"], () => selectNeighbor(1), undefined, true),
-            command("展开或收起属性轨道", ["Ctrl+`"], () => timelinePanel.toggleTracks(host.selectedLayer.trackId), () => editing && animated),
+            command("展开或收起片段关键帧", ["Ctrl+`"], () => timelinePanel.toggleTracks(host.selectedLayer.trackId), () => editing && animated),
             command("添加摄像机", ["Ctrl+Alt+Shift+C"], () => controller.addCamera()),
             command("添加或删除位置关键帧", ["Alt+Shift+P"], () => toggleKey("position"), () => editing && animated),
             command("添加或删除缩放关键帧", ["Alt+Shift+S"], () => toggleKey(["group", "null"].includes(host.selectedLayer.type) ? "uniformScale" : "scale"),
@@ -124,7 +126,7 @@ Item {
             command("下一帧", ["Right"], () => controller.seekFrame(controller.currentFrame + 1), undefined, true),
             command("跳到项目开头", ["Home"], () => controller.seekFrame(0)),
             command("跳到项目末尾", ["End"], () => controller.seekFrame(controller.maxFrame)),
-            command("在播放头处拆分", ["Ctrl+K", "Ctrl+Shift+D", "Ctrl+B"], () => { preview.endEraser(); controller.splitSelectedLayer() },
+            command("在播放头处拆分片段", ["Ctrl+K", "Ctrl+Shift+D", "Ctrl+B"], () => { preview.endEraser(); controller.splitSelectedLayer() },
                 () => editing && selected && controller.canSplitLayer(controller.selectedId, controller.currentFrame)),
             command("将片段起点对齐播放头", ["["], () => clipBoundary(true, false), () => editing && canTimeEdit && !brushActive),
             command("将片段末帧对齐播放头", ["]"], () => clipBoundary(false, false), () => editing && canTimeEdit && !brushActive),

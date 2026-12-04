@@ -10,10 +10,14 @@ Rectangle {
     required property var theme
     required property string activeTool
     required property var controller
+    required property var mediaTools
     property var toolHints: ({})
     signal toolSelected(string tool)
     signal mediaError()
     function openImport() { importDialog.open() }
+    function importMedia(file) {
+        mediaTools.requireTools(() => { if (!controller.addMedia(file)) mediaError() })
+    }
     readonly property int minimumRailWidth: 48
     readonly property int maximumRailWidth: 192
     readonly property bool showToolLabels: width >= 128
@@ -60,14 +64,28 @@ Rectangle {
                 width: 24; height: 24
                 kind: tool.toolId
                 ink: rail.theme.foreground
-                visible: tool.toolId !== "drawingColor"
+                visible: !["drawingColor", "drawingStrokeColor", "drawingStrokeWidth"].includes(tool.toolId)
             }
             Rectangle {
                 x: rail.showToolLabels ? 8 : (parent.width - width) / 2
                 anchors.verticalCenter: parent.verticalCenter
                 width: 24; height: 24; radius: 3
-                color: rail.controller.drawingColor; border.color: "#b6d5ca"
-                visible: tool.toolId === "drawingColor"
+                color: tool.toolId === "drawingColor" ? rail.controller.drawingColor : rail.controller.drawingStrokeColor
+                border.color: rail.theme.stroke
+                visible: tool.toolId === "drawingColor" || tool.toolId === "drawingStrokeColor"
+            }
+            Item {
+                x: rail.showToolLabels ? 8 : (parent.width - width) / 2
+                anchors.verticalCenter: parent.verticalCenter
+                width: 24; height: 24
+                visible: tool.toolId === "drawingStrokeWidth"
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: Math.max(4, Math.min(24, rail.controller.drawingStrokeWidth))
+                    height: width; radius: width / 2
+                    color: rail.controller.drawingStrokeWidth > 0 ? rail.theme.foreground : "transparent"
+                    border.color: rail.theme.foreground
+                }
             }
             Text {
                 id: label
@@ -168,8 +186,16 @@ Rectangle {
             }
             RailButton {
                 toolId: "drawingColor"
-                text: "绘图颜色"
+                text: "填充／画笔颜色"
                 onClicked: drawingColorDialog.openColor(rail.controller.drawingColor, "选择绘图颜色")
+            }
+            RailButton {
+                objectName: "toolDrawingStrokeColor"; toolId: "drawingStrokeColor"; text: "描边颜色"
+                onClicked: strokeColorDialog.openColor(rail.controller.drawingStrokeColor, "选择描边颜色")
+            }
+            RailButton {
+                objectName: "toolDrawingStrokeWidth"; toolId: "drawingStrokeWidth"; text: "描边粗细"
+                onClicked: strokeWidthDialog.open()
             }
             Rectangle { width: parent.width; height: 1; color: rail.theme.stroke }
             RailButton { objectName: "importImage"; toolId: "importImage"; text: "导入图片"; onClicked: imageDialog.open() }
@@ -187,8 +213,8 @@ Rectangle {
                       "图片 (*.png *.jpg *.jpeg *.bmp *.webp)", "SVG (*.svg)", "音视频 (*.mp4 *.mov *.m4a *.mp3 *.wav)"]
         onAccepted: {
             const path = selectedFile.toString().toLowerCase()
-            const imported = /\.(mp4|mov|m4a|mp3|wav)$/.test(path) ? rail.controller.addMedia(selectedFile)
-                : path.endsWith(".svg") ? rail.controller.addSvg(selectedFile) : rail.controller.addImage(selectedFile)
+            if (/\.(mp4|mov|m4a|mp3|wav)$/.test(path)) { rail.importMedia(selectedFile); return }
+            const imported = path.endsWith(".svg") ? rail.controller.addSvg(selectedFile) : rail.controller.addImage(selectedFile)
             if (!imported) rail.mediaError()
         }
     }
@@ -234,7 +260,7 @@ Rectangle {
         id: mediaDialog
         title: "导入音视频到素材库"
         nameFilters: ["音视频 (*.mp4 *.mov *.m4a *.mp3 *.wav)"]
-        onAccepted: if (!rail.controller.addMedia(selectedFile)) rail.mediaError()
+        onAccepted: rail.importMedia(selectedFile)
     }
     Connections {
         target: rail.controller
@@ -242,6 +268,29 @@ Rectangle {
     }
     ColorPickerDialog {
         id: drawingColorDialog; objectName: "drawingColorPicker"; theme: rail.theme; parent: Overlay.overlay; anchors.centerIn: parent
+        showAlpha: true
         onColorChosen: color => { rail.controller.drawingColor = color }
+    }
+    ColorPickerDialog {
+        id: strokeColorDialog; objectName: "drawingStrokeColorPicker"
+        theme: rail.theme; parent: Overlay.overlay; anchors.centerIn: parent; showAlpha: true
+        onColorChosen: color => { rail.controller.drawingStrokeColor = color }
+    }
+    StyledDialog {
+        id: strokeWidthDialog
+        theme: rail.theme; title: "描边粗细"; width: 310; modal: true
+        parent: Overlay.overlay; anchors.centerIn: parent
+        contentItem: ColumnLayout {
+            PropertyField {
+                theme: rail.theme; controller: rail.controller; label: "粗细（px）"
+                fieldObjectName: "drawingStrokeWidthValue"
+                minimum: 0; maximum: 10000; value: rail.controller.drawingStrokeWidth
+                onEdited: value => { rail.controller.drawingStrokeWidth = value }
+            }
+            ActionButton {
+                Layout.alignment: Qt.AlignRight
+                theme: rail.theme; text: "完成"; primary: true; onClicked: strokeWidthDialog.close()
+            }
+        }
     }
 }

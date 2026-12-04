@@ -55,7 +55,7 @@ Item {
         move(position)
         const id = targetId, placeAfter = after
         cancel()
-        if (id) controller.reorderSelectedLayers(id, placeAfter)
+        if (id) controller.reorderSelectedTimelineRows(id, placeAfter)
     }
     Timer {
         interval: 20; repeat: true

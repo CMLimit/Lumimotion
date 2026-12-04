@@ -54,6 +54,8 @@ class EditorController : public QObject {
     Q_PROPERTY(double previewTimeMs READ previewTimeMs NOTIFY playbackChanged)
     Q_PROPERTY(QObject* cursorWarp READ cursorWarp CONSTANT)
     Q_PROPERTY(QColor drawingColor READ drawingColor WRITE setDrawingColor NOTIFY drawingSettingsChanged)
+    Q_PROPERTY(QColor drawingStrokeColor READ drawingStrokeColor WRITE setDrawingStrokeColor NOTIFY drawingSettingsChanged)
+    Q_PROPERTY(double drawingStrokeWidth READ drawingStrokeWidth WRITE setDrawingStrokeWidth NOTIFY drawingSettingsChanged)
     Q_PROPERTY(int brushWidth READ brushWidth WRITE setBrushWidth NOTIFY drawingSettingsChanged)
     Q_PROPERTY(int maximumLayerTextLength READ maximumLayerTextLength CONSTANT)
 public:
@@ -63,6 +65,7 @@ public:
     QVariant selectedLayerData() const { return m_layerView.rows().value(m_layerIndices.value(m_selectedId, -1)); }
     QAbstractItemModel *layerModel() { return &m_layerView; }
     QAbstractItemModel *timelineModel() { return &m_timelineView; }
+    Q_INVOKABLE QVariantList timelineRows() const { return m_timelineView.rows(); }
     QStringList selectedIds() const { return m_selectedIds; }
     quint64 projectRevision() const { return m_projectRevision; }
     QString defaultCameraId() const { return m_project.defaultCameraId; }
@@ -100,9 +103,13 @@ public:
     bool playing() const { return m_playing; }
     QObject *cursorWarp() const;
     QColor drawingColor() const { return m_drawingColor; }
+    QColor drawingStrokeColor() const { return m_drawingStrokeColor; }
+    double drawingStrokeWidth() const { return m_drawingStrokeWidth; }
     int brushWidth() const { return m_brushWidth; }
     static constexpr int maximumLayerTextLength() { return 100000; }
     void setDrawingColor(const QColor &color);
+    void setDrawingStrokeColor(const QColor &color);
+    void setDrawingStrokeWidth(double width);
     void setBrushWidth(int width);
     Q_INVOKABLE void beginContinuousEdit();
     Q_INVOKABLE void endContinuousEdit();
@@ -144,14 +151,26 @@ public:
     Q_INVOKABLE bool createGroupForSelected();
     Q_INVOKABLE bool createGroupForLayer(const QString &id);
     Q_INVOKABLE bool setLayerGroup(const QString &id, const QString &groupId);
+    Q_INVOKABLE bool setTrackGroup(const QString &trackId, const QString &groupId);
     Q_INVOKABLE bool ungroup(const QString &groupId);
     Q_INVOKABLE QVariantMap worldFromCanvas(double x, double y) const;
     Q_INVOKABLE bool setLayerStroke(const QString &id, const QColor &color, double width);
+    Q_INVOKABLE bool setLayerStrokeColor(const QString &id, const QColor &color);
+    Q_INVOKABLE bool setLayerStrokeWidth(const QString &id, double width);
     Q_INVOKABLE void addCamera();
     Q_INVOKABLE void addNullObject();
     Q_INVOKABLE QVariantList layerParentOptions(const QString &id) const;
     Q_INVOKABLE bool setLayerParent(const QString &id, const QString &parentId);
     Q_INVOKABLE bool addImage(const QUrl &url);
+    Q_INVOKABLE bool rasterizeImage(const QString &id);
+    Q_INVOKABLE QImage bitmapImage(const QString &id) const;
+    Q_INVOKABLE QImage bitmapThumbnail(const QString &assetId) const;
+    Q_INVOKABLE QString bitmapSelectionTarget(const QVariantList &points) const;
+    Q_INVOKABLE QVariantMap bitmapSelectionPreview(const QString &id, const QVariantList &points);
+    Q_INVOKABLE QImage bitmapSelectionPreviewImage(bool floating) const;
+    Q_INVOKABLE void clearBitmapSelectionPreview();
+    Q_INVOKABLE bool moveBitmapSelection(const QString &id, const QVariantList &points, double dx, double dy);
+    Q_INVOKABLE bool deleteBitmapSelection(const QString &id, const QVariantList &points);
     Q_INVOKABLE bool addSvg(const QUrl &url);
     Q_INVOKABLE bool addMedia(const QUrl &url);
     Q_INVOKABLE bool addAssetToCanvas(const QString &id);
@@ -198,10 +217,13 @@ public:
     Q_INVOKABLE void selectAllLayers();
     Q_INVOKABLE void selectLayerRow(const QString &id, bool toggle, bool range);
     Q_INVOKABLE void selectTrackRow(const QString &trackId, bool toggle, bool range);
+    Q_INVOKABLE void selectTracksForContext(const QString &trackId);
     Q_INVOKABLE void toggleTrackLock(const QString &trackId);
     Q_INVOKABLE void toggleTrackVisibility(const QString &trackId);
     Q_INVOKABLE bool renameLayer(const QString &id, const QString &name);
+    Q_INVOKABLE bool renameTrack(const QString &trackId, const QString &name);
     Q_INVOKABLE bool reorderSelectedLayers(const QString &targetId, bool after);
+    Q_INVOKABLE bool reorderSelectedTimelineRows(const QString &targetId, bool after);
     Q_INVOKABLE bool duplicateSelectedLayers();
     Q_INVOKABLE bool setGroupCollapsed(const QString &id, bool collapsed);
     Q_INVOKABLE bool setGroupTransform(const QString &id, double x, double y, double scale, double angle);
@@ -248,9 +270,16 @@ public:
     Q_INVOKABLE bool copyKeyframes(const QVariantList &keys);
     Q_INVOKABLE QVariantMap pasteKeyframes(int anchorFrame);
     Q_INVOKABLE double easingProgress(const QString &easing, double progress) const;
+    Q_INVOKABLE QVariantList easingPresets() const;
+    Q_INVOKABLE QVariantList easingBezierSegments(const QString &easing) const;
+    Q_INVOKABLE QString encodeBezierEasing(const QVariantList &segments) const;
+    Q_INVOKABLE QString editableBezierEasing(const QString &easing, double insertAt = -1) const;
+    Q_INVOKABLE QVariantList propertyCurveSamples(const QString &id, const QString &property,
+                                                   double startMs, double endMs, int steps) const;
     Q_INVOKABLE QVariantMap activeCameraAtFrame(int frame) const;
     Q_INVOKABLE bool setDefaultCamera(const QString &id);
     Q_INVOKABLE QColor fogColorAtFrame(const QString &id, int frame) const;
+    Q_INVOKABLE QColor appearanceColorAtFrame(const QString &id, const QString &property, int frame) const;
     Q_INVOKABLE bool startCameraHere(const QString &id);
     Q_INVOKABLE QVariantMap worldDeltaFromCanvas(double x, double y, double depthScale) const;
     Q_INVOKABLE bool setCameraEffect(const QString &id, const QString &key, double value);
@@ -291,10 +320,13 @@ private:
     };
     static LinkedLayerView linkedLayerView(const Layer &layer);
     QVariantMap layerViewData(const Layer &layer, const LinkedLayerView &source) const;
+    void syncArtworkAsset(const Layer &layer);
+    bool editBitmapSelection(const QString &id, const QVariantList &points, std::optional<QPointF> offset);
     QVariantMap timelineRow(const QVariantList &layers, TrackRange range) const;
     void refreshTimelineRows(const QVariantList &layers);
     void updateTimelineRow(const QVariantList &layers, const Layer &layer);
     bool isCompatibleTrack(const Layer &clip, TrackRange target) const;
+    bool setClipGroups(const QVector<int> &indices, const QString &groupId);
     bool canUseTrackTime(TrackRange target, const QString &ignore, int startMs, int endMs) const;
     static void shiftClipInTime(Layer &layer, int startMs);
     void indexAppendedTrack(int layerIndex);
@@ -323,6 +355,8 @@ private:
     int keyIndexAtFrame(const Layer &layer, const QVector<PositionKeyframe> &keys, int frame, double exactTime = -1) const;
     static bool allowsTrack(const Layer &layer, const QString &property);
     static const QVector<PositionKeyframe> &keysFor(const Layer &layer, const QString &property);
+    std::optional<double> propertyEditTime(const Layer &layer, const QVector<PositionKeyframe> &keys) const;
+    static void writePropertyValue(Layer &layer, const QString &property, double time, const QPointF &value);
     static QVector<PositionKeyframe> &editKeys(Layer &layer, const QString &property);
     struct KeyframeEntry {
         QString layerId;
@@ -332,6 +366,7 @@ private:
     QVector<KeyframeEntry> selectedKeyframes(const QVariantList &selection) const;
     QVariantMap applyKeyframes(const QVector<KeyframeEntry> &entries, double origin, double target, bool move);
     Layer *findLayer(const QString &id);
+    const Layer *findLayer(const QString &id) const;
     bool isEffectivelyLocked(const Layer &layer) const;
     bool isEffectivelyVisible(const Layer &layer) const;
     const Layer *activeCamera(double timeMs) const;
@@ -387,6 +422,10 @@ private:
     bool m_continuousRemembered = false;
     CursorWarp *m_cursorWarp = nullptr;
     QColor m_drawingColor = QColor(QStringLiteral("#55dcc1"));
+    QColor m_drawingStrokeColor = QColor(QStringLiteral("#1f806e"));
+    QImage m_bitmapPreviewRemaining;
+    QImage m_bitmapPreviewFloating;
+    double m_drawingStrokeWidth = 0;
     int m_brushWidth = 8;
     QString m_copiedProperty;
     PositionKeyframe m_copiedKey;

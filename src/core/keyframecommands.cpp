@@ -1,4 +1,6 @@
 #include "editorcontroller.h"
+#include "easingcurve.h"
+#include "positiontrack.h"
 
 #include <QSet>
 #include <algorithm>
@@ -11,6 +13,59 @@ constexpr double TimeToleranceMs = 1e-9;
 QVariantMap keyframeError(const QString &message) {
     return {{"keys", QVariantList{}}, {"message", message}};
 }
+
+EasingCurve::Segments editableBezier(const QString &easing) {
+    using EasingCurve::Segment;
+    if (easing == "linear") return {Segment{QPointF(.25, .25), QPointF(.75, .75), QPointF(1, 1)}};
+    if (easing == "ease-in") return {Segment{QPointF(1. / 3, 0), QPointF(2. / 3, 1. / 3), QPointF(1, 1)}};
+    if (easing == "ease-out") return {Segment{QPointF(1. / 3, 2. / 3), QPointF(2. / 3, 1), QPointF(1, 1)}};
+    if (easing == "ease-in-out") {
+        return {Segment{QPointF(1. / 6, 0), QPointF(1. / 3, 1. / 6), QPointF(.5, .5)},
+                Segment{QPointF(2. / 3, 5. / 6), QPointF(5. / 6, 1), QPointF(1, 1)}};
+    }
+    return EasingCurve::decoded(easing);
+}
+}
+
+QVariantList EditorController::easingBezierSegments(const QString &easing) const {
+    QVariantList rows;
+    for (const auto &segment : editableBezier(easing)) {
+        QVariantList points;
+        for (const auto &point : segment) {
+            points.append(point.x());
+            points.append(point.y());
+        }
+        rows.append(QVariant::fromValue(points));
+    }
+    return rows;
+}
+
+QString EditorController::encodeBezierEasing(const QVariantList &rows) const {
+    if (rows.size() > EasingCurve::MaxSegments) return {};
+    EasingCurve::Segments segments;
+    for (const auto &row : rows) {
+        const auto points = row.toList();
+        if (points.size() != 6) return {};
+        EasingCurve::Segment segment;
+        for (size_t i = 0; i < segment.size(); ++i) {
+            bool xOk = false, yOk = false;
+            const double x = points.at(2 * i).toDouble(&xOk);
+            const double y = points.at(2 * i + 1).toDouble(&yOk);
+            if (!xOk || !yOk) return {};
+            segment[i] = {x, y};
+        }
+        segments.append(segment);
+    }
+    return EasingCurve::encode(segments);
+}
+
+QString EditorController::editableBezierEasing(const QString &easing, double insertAt) const {
+    auto segments = editableBezier(easing);
+    if (segments.isEmpty() && PositionTrack::validEasing(easing)) {
+        segments = EasingCurve::approximate([&](double time) { return PositionTrack::easedProgress(easing, time); });
+    }
+    if (insertAt >= 0 && !EasingCurve::insertNode(segments, insertAt)) return {};
+    return EasingCurve::encode(segments);
 }
 
 int EditorController::copiedKeyframeCount() const {

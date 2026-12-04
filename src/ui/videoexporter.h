@@ -31,6 +31,7 @@ public:
     QColor captureBackground() const;
     int visualRevision() const { return m_visualRevision; }
     Q_INVOKABLE QImage mediaFrame(const QString &id) const { return m_frames.value(id); }
+    Q_INVOKABLE bool imageExportUsesVideo(bool single) const;
     Q_INVOKABLE bool start(QQuickItem *canvas, const QUrl &file, int width, int height, int fps, int quality, const QString &mode);
     Q_INVOKABLE bool startPng(QQuickItem *canvas, const QUrl &file, int width, int height);
     Q_INVOKABLE bool startPngSequence(QQuickItem *canvas, const QUrl &folder, int width, int height, int fps);
@@ -46,6 +47,7 @@ private:
     struct DecodeState;
     bool canRender(QQuickItem *canvas);
     bool startImages(QQuickItem *canvas, const QUrl &location, QSize size, int fps, OutputFormat format);
+    QVector<Layer> imageExportVideoClips(bool single) const;
     void beginCapture(QQuickItem *canvas, const QString &destination, QSize size, int fps, OutputFormat format,
                       const QString &ffmpeg, QVector<Layer> clips, std::shared_ptr<QTemporaryDir> temporary);
     void writeImageFrame(QImage image, QImage blackPass);

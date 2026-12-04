@@ -1,5 +1,6 @@
 #include "mediasource.h"
 #include "mediasafety.h"
+#include "mediatools.h"
 #include <QFile>
 #include <QFileInfo>
 #include <QDateTime>
@@ -7,7 +8,6 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
-#include <QStandardPaths>
 #include <cmath>
 
 MediaSource MediaSource::identify(const QString &path) {
@@ -31,8 +31,8 @@ MediaSource MediaSource::probe(const QString &path, QString *error) {
     };
     MediaSource media = identify(path);
     if (media.path.isEmpty()) return fail(QStringLiteral("请选择本机上的 MP4、MOV、M4A、MP3 或 WAV 文件。"));
-    const QString ffprobe = QStandardPaths::findExecutable(QStringLiteral("ffprobe"));
-    if (ffprobe.isEmpty()) return fail(QStringLiteral("找不到 ffprobe，请将 FFmpeg 的 bin 目录加入 PATH。"));
+    const QString ffprobe = MediaTools::executable(QStringLiteral("ffprobe"));
+    if (ffprobe.isEmpty()) return fail(QStringLiteral("找不到 ffprobe。请安装 LumiMotion 的音视频支持或将 FFmpeg 加入 PATH。"));
     QProcess probe;
     probe.setProcessChannelMode(QProcess::SeparateChannels);
     probe.start(ffprobe, {"-v", "error", "-protocol_whitelist", "file", "-f", media.demuxer,
@@ -72,7 +72,7 @@ QString MediaSource::thumbnailUrl(const QString &safePath) {
 
 QImage MediaSource::thumbnail(const QString &path) {
     const auto media = identify(path);
-    const auto ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+    const auto ffmpeg = MediaTools::executable(QStringLiteral("ffmpeg"));
     if (media.path.isEmpty() || ffmpeg.isEmpty()) return {};
     QProcess process;
     process.setStandardErrorFile(QProcess::nullDevice());

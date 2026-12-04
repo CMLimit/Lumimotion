@@ -8,6 +8,7 @@ StyledDialog {
     required property var controller
     required property var job
     required property var viewport
+    required property var mediaTools
     title: "导出"
     width: 440; modal: true
     parent: Overlay.overlay; anchors.centerIn: parent
@@ -70,8 +71,13 @@ StyledDialog {
                 theme: dialog.theme; text: "选择输出位置"; primary: true
                 enabled: dialog.job && !dialog.job.busy
                 onClicked: {
-                    if (dialog.exportingSequence) sequenceFolder.open()
-                    else target.open()
+                    const selectOutput = () => {
+                        if (dialog.exportingSequence) sequenceFolder.open()
+                        else target.open()
+                    }
+                    if (dialog.exportingVideo || dialog.job.imageExportUsesVideo(!dialog.exportingSequence))
+                        dialog.mediaTools.requireTools(selectOutput)
+                    else selectOutput()
                 }
             }
         }

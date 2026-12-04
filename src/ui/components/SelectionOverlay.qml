@@ -4,15 +4,26 @@ Item {
     id: overlay
     required property string tool
     required property real viewZoom
+    required property var controller
     property var selection: null
     property var pending: []
     property point pointer: Qt.point(0, 0)
     property bool dragging: false
+    property var bitmapDraft: null
+    property var armedBitmap: null
+    property point dragOrigin
+    property point canvasDelta: Qt.point(0, 0)
     readonly property bool active: ["selectRect", "selectEllipse", "lasso", "polygonLasso"].indexOf(tool) >= 0
+    readonly property string bitmapTarget: {
+        const revision = controller.projectRevision, frame = controller.currentFrame, selected = controller.selectedId
+        return selection && (active || tool === "move") && !controller.playing
+            ? controller.bitmapSelectionTarget(projectPoints()) : ""
+    }
+    readonly property bool canEditPixels: bitmapTarget !== "" && !pending.length && !dragging && !armedBitmap
     visible: active || selection !== null
     z: 90
     objectName: "selectionOverlay"
-    onToolChanged: { pending = []; dragging = false; preview.requestPaint() }
+    onToolChanged: { pending = []; dragging = false; cancelPixelDrag(); preview.requestPaint() }
     function normalize(x, y) { return {x: Math.max(0, Math.min(1, x / width)), y: Math.max(0, Math.min(1, y / height))} }
     onViewZoomChanged: if (preview) preview.requestPaint()
     function nearStart(p) { return pending.length >= 3 && Math.hypot((p.x - pending[0].x) * width, (p.y - pending[0].y) * height) * viewZoom <= 11 }
@@ -20,7 +31,48 @@ Item {
         if (pending.length >= 3) selection = {type: "polygon", points: pending.slice()}
         pending = []; preview.requestPaint()
     }
-    function clearSelection() { dragging = false; selection = null; pending = []; preview.requestPaint() }
+    function cancelPixelDrag() {
+        if (armedBitmap) controller.clearBitmapSelectionPreview()
+        armedBitmap = null
+        bitmapDraft = null
+        canvasDelta = Qt.point(0, 0)
+    }
+    Connections {
+        target: overlay.controller
+        function onPlaybackChanged() { if (overlay.armedBitmap) { overlay.cancelPixelDrag(); preview.requestPaint() } }
+    }
+    function clearSelection() { dragging = false; selection = null; pending = []; cancelPixelDrag(); preview.requestPaint() }
+    function projectPoints() { return canvasPoints(controller.projectWidth, controller.projectHeight) }
+    function deletePixels() {
+        if (canEditPixels) controller.deleteBitmapSelection(bitmapTarget, projectPoints())
+    }
+    function containsPoint(position) {
+        if (!selection) return false
+        const points = selection.points
+        if (selection.type !== "polygon") {
+            const a = points[0], b = points[1]
+            const dx = Math.abs(position.x - (a.x + b.x) / 2) / (Math.abs(a.x - b.x) / 2)
+            const dy = Math.abs(position.y - (a.y + b.y) / 2) / (Math.abs(a.y - b.y) / 2)
+            return selection.type === "ellipse" ? dx * dx + dy * dy <= 1 : dx <= 1 && dy <= 1
+        }
+        let inside = false
+        for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+            const a = points[i], b = points[j]
+            if ((a.y > position.y) !== (b.y > position.y)
+                    && position.x < (b.x - a.x) * (position.y - a.y) / (b.y - a.y) + a.x)
+                inside = !inside
+        }
+        return inside
+    }
+    function pixelDragTo(x, y) {
+        if (!armedBitmap) return
+        const position = normalize(x, y)
+        const dx = position.x - dragOrigin.x, dy = position.y - dragOrigin.y
+        if (!bitmapDraft && Math.hypot(dx * width, dy * height) * viewZoom < Qt.styleHints.startDragDistance) return
+        canvasDelta = Qt.point(dx * controller.projectWidth, dy * controller.projectHeight)
+        bitmapDraft = armedBitmap
+        preview.requestPaint()
+    }
     function selectCanvas() {
         clearSelection()
         selection = {type: "rectangle", points: [{x: 0, y: 0}, {x: 1, y: 1}]}
@@ -60,7 +112,12 @@ Item {
                 }
                 c.stroke()
             }
+            c.save()
+            if (overlay.bitmapDraft)
+                c.translate(overlay.canvasDelta.x * width / overlay.controller.projectWidth,
+                            overlay.canvasDelta.y * height / overlay.controller.projectHeight)
             draw(overlay.selection, true)
+            c.restore()
             if (overlay.pending.length) {
                 const kind = overlay.tool === "selectRect" ? "rectangle" : overlay.tool === "selectEllipse" ? "ellipse" : "polygon"
                 const points = (overlay.tool === "selectRect" || overlay.tool === "selectEllipse") && overlay.pending.length === 1 ? [overlay.pending[0], overlay.pointer] : overlay.pending
@@ -69,11 +126,25 @@ Item {
         }
     }
     MouseArea {
-        anchors.fill: parent; enabled: overlay.active; hoverEnabled: true; cursorShape: Qt.CrossCursor
+        anchors.fill: parent
+        enabled: overlay.active || (overlay.tool === "move" && overlay.bitmapTarget !== "")
+        hoverEnabled: true
+        cursorShape: overlay.armedBitmap || (overlay.bitmapTarget && overlay.containsPoint(overlay.pointer)) ? Qt.SizeAllCursor
+            : overlay.active ? Qt.CrossCursor : Qt.ArrowCursor
         onPressed: mouse => {
             overlay.forceActiveFocus()
             overlay.pointer = overlay.normalize(mouse.x, mouse.y)
             const position = {x: overlay.pointer.x, y: overlay.pointer.y}
+            if (overlay.canEditPixels && overlay.containsPoint(position)) {
+                const draft = overlay.controller.bitmapSelectionPreview(overlay.bitmapTarget, overlay.projectPoints())
+                if (draft.id) {
+                    overlay.dragOrigin = overlay.pointer
+                    overlay.armedBitmap = draft
+                    return
+                }
+            }
+            if (!overlay.active) { mouse.accepted = false; return }
+            if (!overlay.pending.length) overlay.selection = null
             if (overlay.tool === "polygonLasso") {
                 if (overlay.nearStart(position)) overlay.finishPolygon()
                 else { const points = overlay.pending.slice(); points.push(position); overlay.pending = points }
@@ -81,6 +152,7 @@ Item {
             preview.requestPaint()
         }
         onPositionChanged: mouse => {
+            if (overlay.armedBitmap) { overlay.pixelDragTo(mouse.x, mouse.y); return }
             const position = overlay.normalize(mouse.x, mouse.y)
             overlay.pointer = !pressed && overlay.tool === "polygonLasso" && overlay.nearStart(position) ? Qt.point(overlay.pending[0].x, overlay.pending[0].y) : Qt.point(position.x, position.y)
             if (pressed && overlay.dragging && overlay.tool === "lasso") {
@@ -90,6 +162,18 @@ Item {
             preview.requestPaint()
         }
         onReleased: mouse => {
+            if (overlay.armedBitmap) {
+                overlay.pixelDragTo(mouse.x, mouse.y)
+                const draft = overlay.bitmapDraft, delta = overlay.canvasDelta
+                if (draft && overlay.controller.moveBitmapSelection(draft.id, overlay.projectPoints(), delta.x, delta.y)) {
+                    overlay.selection = {type: overlay.selection.type, points: overlay.selection.points.map(p => ({
+                        x: p.x + delta.x / overlay.controller.projectWidth, y: p.y + delta.y / overlay.controller.projectHeight
+                    }))}
+                }
+                overlay.cancelPixelDrag()
+                preview.requestPaint()
+                return
+            }
             if (!overlay.dragging) return
             const end = overlay.normalize(mouse.x, mouse.y)
             if (overlay.tool === "selectRect" || overlay.tool === "selectEllipse") {
@@ -100,6 +184,6 @@ Item {
             } else overlay.finishPolygon()
             overlay.dragging = false; preview.requestPaint()
         }
-        onCanceled: { overlay.pending = []; overlay.dragging = false; preview.requestPaint() }
+        onCanceled: { overlay.pending = []; overlay.dragging = false; overlay.cancelPixelDrag(); preview.requestPaint() }
     }
 }

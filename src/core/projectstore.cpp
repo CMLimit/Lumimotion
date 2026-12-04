@@ -16,8 +16,9 @@
 #include <algorithm>
 
 namespace {
-constexpr int CurrentVersion = 19;
+constexpr int CurrentVersion = 21;
 constexpr qint64 MaxProjectBytes = 64 * 1024 * 1024;
+using Bitmaps = QHash<QString, QSharedPointer<const BitmapArtwork>>;
 
 bool fail(QString *error, const QString &message) {
     if (error) *error = message;
@@ -172,6 +173,11 @@ QJsonArray writeLayers(const QVector<Layer> &items, bool includeTiming, const QD
                 object.insert("relativeSource", true);
             }
         }
+        if (layer.bitmap) {
+            const auto rect = layer.bitmapBounds;
+            object.insert("bitmapId", layer.bitmap->id);
+            object.insert("bitmapBounds", QJsonObject{{"x", rect.x()}, {"y", rect.y()}, {"width", rect.width()}, {"height", rect.height()}});
+        }
         if (!layer.brushSelection.isEmpty()) {
             QJsonArray selection;
             for (const auto &point : layer.brushSelection) selection.append(QJsonArray{point.x(), point.y()});
@@ -265,7 +271,7 @@ bool readKeys(const QJsonValue &value, const Layer &layer, int version, const QS
     return duplicate == keys.cend() || fail(error, QStringLiteral("关键帧时间重复"));
 }
 
-bool readLayers(const QJsonArray &items, int durationMs, int version, const QDir &projectDir, QVector<Layer> &layers,
+bool readLayers(const QJsonArray &items, int durationMs, int version, const QDir &projectDir, const Bitmaps &bitmaps, QVector<Layer> &layers,
                 qsizetype &remainingKeys, QString *error) {
     QSet<QString> ids;
     for (const QJsonValue &value : items) {
@@ -314,13 +320,24 @@ bool readLayers(const QJsonArray &items, int durationMs, int version, const QDir
                 && layer.type != "image" && layer.type != "svg" && layer.type != "polygon"
                 && layer.type != "path" && layer.type != "text" && layer.type != "group"
                 && !(version >= 11 && layer.type == "null")
-                && !(version >= 4 && layer.isMedia()))
+                && !(version >= 4 && layer.isMedia()) && !(version >= 21 && layer.type == "bitmap"))
             || (layer.hasLinkedFile() && layer.sourcePath.isEmpty())
             || !layer.color.isValid() || !object.value("visible").isBool()
             || !finiteNumber(object, "x", &layer.x) || !finiteNumber(object, "y", &layer.y)
             || !finiteNumber(object, "width", &layer.width) || !finiteNumber(object, "height", &layer.height)
             || layer.width <= 0 || layer.height <= 0)
             return fail(error, QStringLiteral("图层属性无效"));
+        if (layer.type == "bitmap") {
+            layer.bitmap = bitmaps.value(object.value("bitmapId").toString());
+            const auto bounds = object.value("bitmapBounds").toObject();
+            double x, y, width, height;
+            if (!layer.bitmap || !finiteNumber(bounds, "x", &x) || !finiteNumber(bounds, "y", &y)
+                || !finiteNumber(bounds, "width", &width) || !finiteNumber(bounds, "height", &height)
+                || std::abs(x) > 1000000 || std::abs(y) > 1000000
+                || width <= 0 || height <= 0 || width > 1000000 || height > 1000000)
+                return fail(error, QStringLiteral("位图素材数据无效"));
+            layer.bitmapBounds = {x, y, width, height};
+        }
         if (layer.type == "null" && (!PositionTrack::validValue("uniformScale", {layer.width, 0}) || layer.width != layer.height))
             return fail(error, QStringLiteral("空对象缩放无效"));
         layer.visible = object.value("visible").toBool();
@@ -335,7 +352,7 @@ bool readLayers(const QJsonArray &items, int durationMs, int version, const QDir
             layer.strokeColor = QColor(object.value("strokeColor").toString());
             if (!layer.strokeColor.isValid()) return fail(error, QStringLiteral("描边颜色无效"));
         }
-        if (object.contains("strokeWidth") && (!finiteNumber(object, "strokeWidth", &layer.strokeWidth) || layer.strokeWidth < 0 || layer.strokeWidth > 10000))
+        if (object.contains("strokeWidth") && (!finiteNumber(object, "strokeWidth", &layer.strokeWidth) || layer.strokeWidth < 0 || layer.strokeWidth > Layer::MaxStrokeWidth))
             return fail(error, QStringLiteral("描边宽度无效"));
         if (object.contains("pathClosed") && !object.value("pathClosed").isBool()) return fail(error, QStringLiteral("路径闭合状态无效"));
         if (object.contains("pathClosed")) layer.pathClosed = object.value("pathClosed").toBool();
@@ -519,7 +536,8 @@ bool readLayers(const QJsonArray &items, int durationMs, int version, const QDir
                     && !(version >= 11 && (layer.type == "group" || layer.type == "null") && property == "uniformScale")
                     && !(version >= 13 && LayerEffects::resolveTrack(layer, property).parameter)
                     && !(version >= 16 && ((property == "pathProgress" && layer.hasArtwork())
-                                          || (property == "drawProgress" && layer.type == "path"))))
+                                          || (property == "drawProgress" && layer.type == "path")))
+                    && !(version >= 20 && PositionTrack::supportsAppearanceTrack(layer, property)))
                     return fail(error, QStringLiteral("属性轨道无效"));
                 if (!readKeys(track.value(), layer, version, property, layer.animation[property], remainingKeys, error))
                     return false;
@@ -627,6 +645,27 @@ bool ProjectStore::save(const QString &path, const Project &project, QString *er
         {"width", project.width}, {"height", project.height}, {"fps", project.fps},
         {"durationMs", project.durationMs}, {"layers", writeLayers(project.layers, true, projectDir)},
         {"assets", writeLayers(project.assets, false, projectDir)}};
+    QJsonObject bitmaps;
+    qint64 pixels = 0;
+    qint64 encodedBytes = 0;
+    for (const auto *items : {&project.assets, &project.layers}) {
+        for (const auto &item : *items) {
+            const auto &bitmap = item.bitmap;
+            if (!bitmap || bitmaps.contains(bitmap->id)) continue;
+            pixels += qint64(bitmap->image.width()) * bitmap->image.height();
+            encodedBytes += ((bitmap->png.size() + 2) / 3) * 4;
+            if (pixels > BitmapArtwork::MaxProjectPixels || encodedBytes > MaxProjectBytes)
+                return fail(error, QStringLiteral("项目中的位图素材过大，未覆盖原文件"));
+            bitmaps.insert(bitmap->id, QString::fromLatin1(bitmap->png.toBase64()));
+        }
+    }
+    if (!bitmaps.isEmpty()) root.insert("bitmaps", bitmaps);
+    if (!project.trackNames.isEmpty()) {
+        QJsonObject names;
+        for (auto it = project.trackNames.cbegin(); it != project.trackNames.cend(); ++it)
+            names.insert(it.key(), it.value());
+        root.insert("trackNames", names);
+    }
     if (!project.defaultCameraId.isEmpty()) root.insert("defaultCameraId", project.defaultCameraId);
     if (!project.beatMarkers.isEmpty()) {
         QJsonArray markers;
@@ -669,7 +708,20 @@ bool ProjectStore::load(const QString &path, Project *project, QString *error) {
         return fail(error, QStringLiteral("节拍标记数据无效"));
     qsizetype remainingKeys = Project::MaxKeyframes;
     const QDir projectDir = QFileInfo(path).absoluteDir();
-    if (!readLayers(root.value("layers").toArray(), loaded.durationMs, version, projectDir, loaded.layers, remainingKeys, error)) return false;
+    Bitmaps bitmaps;
+    if (version >= 21 && root.contains("bitmaps")) {
+        if (!root.value("bitmaps").isObject()) return fail(error, QStringLiteral("位图库数据无效"));
+        const auto entries = root.value("bitmaps").toObject();
+        qint64 remainingPixels = BitmapArtwork::MaxProjectPixels;
+        for (auto entry = entries.constBegin(); entry != entries.constEnd(); ++entry) {
+            const auto png = QByteArray::fromBase64Encoding(entry.value().toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+            const auto bitmap = png ? BitmapArtwork::fromPng(png.decoded, remainingPixels) : nullptr;
+            if (!bitmap || bitmap->id != entry.key()) return fail(error, QStringLiteral("位图数据无法读取"));
+            remainingPixels -= qint64(bitmap->image.width()) * bitmap->image.height();
+            bitmaps.insert(entry.key(), bitmap);
+        }
+    }
+    if (!readLayers(root.value("layers").toArray(), loaded.durationMs, version, projectDir, bitmaps, loaded.layers, remainingKeys, error)) return false;
     if (!validParentLinks(loaded.layers)) return fail(error, QStringLiteral("父级绑定有循环或引用不存在的图层"));
     if (!validMatteLinks(loaded.layers)) return fail(error, QStringLiteral("蒙版源不存在或包含嵌套引用"));
     if (!validPathLinks(loaded.layers)) return fail(error, QStringLiteral("运动路径不存在或包含嵌套引用"));
@@ -686,7 +738,7 @@ bool ProjectStore::load(const QString &path, Project *project, QString *error) {
     }
     if (root.contains("assets")) {
         if (!root.value("assets").isArray()) return fail(error, QStringLiteral("素材库数据无效"));
-        if (!readLayers(root.value("assets").toArray(), loaded.durationMs, version, projectDir, loaded.assets, remainingKeys, error)) return false;
+        if (!readLayers(root.value("assets").toArray(), loaded.durationMs, version, projectDir, bitmaps, loaded.assets, remainingKeys, error)) return false;
         if (version < 3) restoreLegacyAssetLinks(loaded);
     } else if (version < 3) {
         for (Layer &layer : loaded.layers) layer.assetId = loaded.registerAsset(layer);
@@ -709,6 +761,19 @@ bool ProjectStore::load(const QString &path, Project *project, QString *error) {
     }
     Project::normalizeGroupHeaders(loaded.layers);
     if (!validTimelineTracks(loaded.layers)) return fail(error, QStringLiteral("时间轴轨道中存在重叠或类型不匹配的片段"));
+    if (root.contains("trackNames")) {
+        if (!root.value("trackNames").isObject()) return fail(error, QStringLiteral("图层名称数据无效"));
+        QSet<QString> tracks;
+        for (const auto &layer : std::as_const(loaded.layers))
+            if (layer.type != QLatin1String("group")) tracks.insert(layer.timelineTrackId());
+        const auto names = root.value("trackNames").toObject();
+        for (auto it = names.constBegin(); it != names.constEnd(); ++it) {
+            const QString name = it.value().toString().trimmed();
+            if (!tracks.contains(it.key()) || name.isEmpty() || name.size() > 256)
+                return fail(error, QStringLiteral("图层名称数据无效"));
+            loaded.trackNames.insert(it.key(), name);
+        }
+    }
     *project = std::move(loaded);
     if (error) error->clear();
     return true;

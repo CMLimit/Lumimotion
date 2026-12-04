@@ -10,7 +10,7 @@ ColumnLayout {
     Layout.fillWidth: true
     spacing: 8
 
-    SectionLabel { theme: controls.theme; text: "图层合成" }
+    SectionLabel { theme: controls.theme; text: "片段合成" }
     RowLayout {
         Layout.fillWidth: true
         Text { text: "混合模式"; color: controls.theme.muted }
@@ -38,7 +38,7 @@ ColumnLayout {
             currentIndex: model.length ? Math.max(0, indexOfValue(controls.clip?.matteId ?? "")) : -1
             onActivated: index => controls.controller.setLayerMatte(
                 controls.clip.id, valueAt(index), controls.clip.matteInverted, controls.clip.matteFeather)
-            Accessible.name: "图层蒙版源"
+            Accessible.name: "片段蒙版源"
             contentItem: Text {
                 text: picker.displayText; textFormat: Text.PlainText; color: controls.theme.foreground
                 leftPadding: 8; rightPadding: picker.indicator?.width ?? 16

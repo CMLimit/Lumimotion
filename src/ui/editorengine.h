@@ -5,6 +5,7 @@
 #include "canvascolorsampler.h"
 #include "renderedmedia.h"
 #include "canvasnavigationinput.h"
+#include "mediatoolsinstaller.h"
 #include <QQmlApplicationEngine>
 #include <QQuickImageProvider>
 #include <qqml.h>
@@ -33,6 +34,8 @@ public:
         Q_UNUSED(navigation);
         static const int waveform = qmlRegisterType<AudioWaveform>("LumiMotion.Native", 1, 0, "AudioWaveform");
         Q_UNUSED(waveform);
+        static const int installer = qmlRegisterType<MediaToolsInstaller>("LumiMotion.Native", 1, 0, "MediaToolsInstaller");
+        Q_UNUSED(installer);
         addImageProvider(QStringLiteral("lumi-media"), new Provider);
     }
 };

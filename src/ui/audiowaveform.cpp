@@ -11,7 +11,7 @@
 #include <QHash>
 #include <QPainter>
 #include <QProcess>
-#include <QStandardPaths>
+#include "core/mediatools.h"
 #include <QtConcurrentRun>
 #include <algorithm>
 #include <atomic>
@@ -81,7 +81,7 @@ SourceStamp sourceStamp(const QString &path) {
 }
 
 Envelope decodeWaveform(const SourceStamp &source, const StopFlag &stop) {
-    const QString ffmpeg = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+    const QString ffmpeg = MediaTools::executable(QStringLiteral("ffmpeg"));
     if (ffmpeg.isEmpty() || *stop) return {};
     // Use the file's duration so older project metadata can't shorten a shared envelope.
     const MediaSource media = MediaSource::probe(source.path, nullptr);

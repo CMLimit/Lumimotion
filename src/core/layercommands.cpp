@@ -265,20 +265,39 @@ bool EditorController::setGroupCollapsed(const QString &id, bool collapsed) {
 }
 
 bool EditorController::setLayerGroup(const QString &id, const QString &groupId) {
-    auto *layer = findLayer(id);
-    if (!layer || isEffectivelyLocked(*layer) || layer->type == "group" || layer->groupId == groupId) return false;
+    const int index = m_layerIndices.value(id, -1);
+    return index >= 0 && setClipGroups({index}, groupId);
+}
+
+bool EditorController::setClipGroups(const QVector<int> &indices, const QString &groupId) {
     const double time = previewTimeMs();
-    auto placement = groupedPlacement(*layer, time);
+    LayerPlacement destination;
+    bool collapsed = false;
     if (!groupId.isEmpty()) {
-        const auto *group = findLayer(groupId);
+        const auto *group = std::as_const(*this).findLayer(groupId);
         if (!group || group->type != "group" || group->locked) return false;
-        placement = placement.followedBy(PositionTrack::groupPlacementAt(*group, time).inverted());
+        destination = PositionTrack::groupPlacementAt(*group, time).inverted();
+        collapsed = group->collapsed;
     }
-    if (!placement.valid()) return false;
+    QVector<LayerPlacement> placements;
+    placements.reserve(indices.size());
+    for (int index : indices) {
+        const auto &clip = m_project.layers.at(index);
+        if (isEffectivelyLocked(clip) || clip.type == "group" || clip.groupId == groupId) return false;
+        const auto placement = groupedPlacement(clip, time).followedBy(destination);
+        if (!placement.valid()) return false;
+        placements.append(placement);
+    }
+    if (placements.isEmpty()) return false;
     remember();
-    layer = findLayer(id);
-    layer->placement = placement; layer->groupId = groupId;
-    if (hiddenInTimeline(*layer) && m_selectedIds.contains(id)) selectOnly(groupId);
+    bool selectionHidden = false;
+    for (int i = 0; i < indices.size(); ++i) {
+        auto &clip = m_project.layers[indices.at(i)];
+        clip.placement = placements.at(i);
+        clip.groupId = groupId;
+        if (collapsed && m_selectedIds.contains(clip.id)) selectionHidden = true;
+    }
+    if (selectionHidden) selectOnly(groupId);
     Project::normalizeGroupHeaders(m_project.layers);
     Project::splitTracksByGroup(m_project.layers);
     reindexLayers(); emit projectChanged();

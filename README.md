@@ -8,7 +8,7 @@ LUMIMOTION 在摄像头、素材平行受游戏《A Dance of Fire and Ice》启�
 
 项目处于开发预览阶段。较长工程和多视频叠层的编辑性能仍在优化。
 
-[Windows 下载](https://github.com/CMLimit/Lumimotion/releases) · [快速上手](#快速上手) · [从源码构建](#构建和测试) · [反馈问题](https://github.com/CMLimit/Lumimotion/issues)
+[Windows 下载](https://github.com/CMLimit/Lumimotion/releases) · [更新日志](CHANGELOG.md) · [快速上手](#快速上手) · [从源码构建](#构建和测试) · [反馈问题](https://github.com/CMLimit/Lumimotion/issues)
 
 ## 主要功能
 
@@ -25,7 +25,7 @@ LUMIMOTION 在摄像头、素材平行受游戏《A Dance of Fire and Ice》启�
 - **安装版 `*-setup.exe`**。运行安装程序，在 Windows 用户账户控制（UAC）提示中授权，安装完成后从开始菜单打开 LumiMotion。可以在 Windows「设置 → 应用 → 已安装的应用」中卸载。
 - **便携版 `*-portable.zip`**。将压缩包完整解压，再打开目录中的 `lumimotion.exe`。
 
-使用音视频素材或导出 MP4 时，请确保 `ffmpeg.exe` 和 `ffprobe.exe` 可通过系统 `PATH` 找到。硬件编码选项取决于本机显卡、驱动和 FFmpeg 构建。
+导入音视频或导出 MP4 时需要 `ffmpeg.exe` 和 `ffprobe.exe`。支持安装引导的版本会在缺少工具时询问是否下载，确认后将工具安装到当前用户的 LumiMotion 数据目录。也可以手动安装 FFmpeg 并将其 `bin` 目录加入 `PATH`。硬件编码选项取决于本机显卡、驱动和 FFmpeg 构建。 [Windows 版 FFmpeg 下载来源](https://ffmpeg.org/download.html#build-windows)
 
 ## 快速上手
 

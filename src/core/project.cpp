@@ -63,6 +63,33 @@ void Project::splitTracksByGroup(QVector<Layer> &rows) {
     }
 }
 
+void Project::syncTrackNames() {
+    QSet<QString> active;
+    for (const auto &layer : std::as_const(layers))
+        if (layer.type != QLatin1String("group")) active.insert(layer.timelineTrackId());
+    for (auto it = trackNames.begin(); it != trackNames.end();) {
+        if (active.contains(it.key())) ++it;
+        else it = trackNames.erase(it);
+    }
+    if (trackNames.size() == active.size()) return;
+
+    QSet<QString> used(trackNames.cbegin(), trackNames.cend());
+    int nextLayer = 1, nextCamera = 1;
+    for (const auto &layer : std::as_const(layers)) {
+        const auto &id = layer.timelineTrackId();
+        if (layer.type == QLatin1String("group") || trackNames.contains(id)) continue;
+        const bool camera = layer.type == QLatin1String("camera");
+        const QString prefix = camera ? QStringLiteral("摄像机图层") : QStringLiteral("图层");
+        int &next = camera ? nextCamera : nextLayer;
+        QString name;
+        do {
+            name = prefix + QString::number(next++);
+        } while (used.contains(name));
+        trackNames.insert(id, name);
+        used.insert(name);
+    }
+}
+
 double AudioFades::gain(double sourceTimeMs) const {
     if (!active()) return 1;
     const double span = sourceEndMs - sourceStartMs;
