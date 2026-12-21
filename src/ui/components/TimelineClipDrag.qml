@@ -21,7 +21,11 @@ Item {
     readonly property bool camera: sourceClip?.type === "camera"
     readonly property int duration: sourceClip ? sourceClip.endMs - sourceClip.startMs : 0
     function xAtStart(start) { return timeline.xAtFrame(timeline.frameAtOrAfter(start), width) }
-    function widthAtStart(start) { return xAtStart(start + duration) - xAtStart(start) }
+    function widthAtStart(start) {
+        if (!sourceClip || start < 0) return 0
+        const frames = timeline.frameAtOrAfter(sourceClip.endMs) - timeline.frameAtOrAfter(sourceClip.startMs)
+        return timeline.xAtFrame(frames, width) - timeline.xAtFrame(0, width)
+    }
     clip: true
 
     function begin(index, data, press, originalCenterY) {

@@ -7,11 +7,13 @@
 #include "layereffects.h"
 #include "projection.h"
 #include "svgpathimporter.h"
+#include "textlayout.h"
 #include "platform/cursorwarp.h"
 
 #include <QDir>
 #include <QDirIterator>
 #include <QFutureWatcher>
+#include <QGuiApplication>
 #include <QFileInfo>
 #include <QPainterPath>
 #include <QStandardPaths>
@@ -28,6 +30,17 @@
 namespace {
 constexpr int MaxRecentProjects = 20;
 constexpr auto RecentProjectsKey = "projects/recentPaths";
+
+void fitTextBounds(Layer &layer) {
+    if (!layer.autoTextBounds || !qobject_cast<QGuiApplication *>(QCoreApplication::instance())) return;
+    QFont font(layer.fontFamily.isEmpty() ? TextLayout::DefaultFamily : layer.fontFamily);
+    font.setPixelSize(qRound(layer.textReferenceSize()));
+    font.setLetterSpacing(QFont::AbsoluteSpacing, layer.letterSpacing);
+    QTextLayout layout;
+    const auto bounds = TextLayout::prepare(layout, layer.text, font, 0, layer.lineSpacing).frame;
+    layer.width = bounds.width();
+    layer.height = bounds.height();
+}
 
 QVariantList vectorPoints(const Layer &layer) {
     QVariantList points;
@@ -390,25 +403,48 @@ bool EditorController::convertSvgToPath(const QString &id) {
     m_error.clear(); emit projectChanged(); return true;
 }
 
-bool EditorController::relinkImage(const QString &id, const QUrl &url) {
-    Layer *layer = findLayer(id);
-    if (!layer || isEffectivelyLocked(*layer) || (layer->type != QLatin1String("image") && layer->type != QLatin1String("svg")) || !url.isLocalFile()) {
+bool EditorController::relinkImage(const QString &id, const QUrl &url, bool fromLibrary) {
+    const auto &assets = std::as_const(m_project.assets);
+    const Layer *layer = fromLibrary ? nullptr : std::as_const(*this).findLayer(id);
+    const auto assetId = fromLibrary ? id : layer ? layer->assetId : QString();
+    const auto entry = std::find_if(assets.cbegin(), assets.cend(), [&](const Layer &asset) { return asset.id == assetId; });
+    const Layer *source = fromLibrary ? (entry == assets.cend() ? nullptr : &*entry) : layer;
+    if (!source || (layer && isEffectivelyLocked(*layer)) || (source->type != "image" && source->type != "svg") || !url.isLocalFile()) {
         m_error = QStringLiteral("请选择本地图片"); emit projectChanged(); return false;
     }
     const QString path = MediaSafety::localPath(url.toLocalFile());
     if (path.isEmpty()) { m_error = QStringLiteral("请选择本机上的素材文件"); emit projectChanged(); return false; }
-    if (MediaSafety::imageSize(path, layer->type == QLatin1String("svg")).isEmpty()) {
+    if (MediaSafety::imageSize(path, source->type == "svg").isEmpty()) {
         m_error = QStringLiteral("素材格式、图片尺寸或 SVG 引用不受支持。"); emit projectChanged(); return false;
     }
     const QString absolutePath = QFileInfo(path).absoluteFilePath();
-    if (layer->sourcePath == absolutePath) { m_error.clear(); emit assetsChanged(); emit projectChanged(); return true; }
+    if (source->sourcePath == absolutePath) { m_error.clear(); emit assetsChanged(); emit projectChanged(); return true; }
+    if (entry != assets.cend() && (fromLibrary || MediaSafety::localPath(source->sourcePath).isEmpty())) {
+        const qsizetype assetIndex = entry - assets.cbegin();
+        const auto existing = std::find_if(assets.cbegin(), assets.cend(), [&](const Layer &asset) {
+            return asset.type == source->type && asset.sourcePath == absolutePath;
+        });
+        const auto replacement = existing == assets.cend() ? assetId : existing->id;
+        remember();
+        for (auto &clip : m_project.layers) {
+            if (clip.assetId != assetId) continue;
+            clip.assetId = replacement;
+            clip.sourcePath = absolutePath;
+        }
+        if (replacement == assetId) m_project.assets[assetIndex].sourcePath = absolutePath;
+        else m_project.assets.removeAt(assetIndex);
+        m_error.clear();
+        emit assetsChanged();
+        emit projectChanged();
+        return true;
+    }
     remember();
-    layer = findLayer(id);
-    layer->sourcePath = absolutePath;
-    Layer asset = *layer;
+    auto *updated = findLayer(id);
+    updated->sourcePath = absolutePath;
+    Layer asset = *updated;
     asset.name = QFileInfo(absolutePath).fileName();
     bool created = false;
-    layer->assetId = m_project.registerAsset(asset, &created);
+    updated->assetId = m_project.registerAsset(asset, &created);
     if (created) emit assetsChanged();
     m_error.clear(); emit projectChanged(); return true;
 }
@@ -422,6 +458,12 @@ bool EditorController::configureProject(int width, int height, int fps, int dura
         if (layer.type != QLatin1String("group") && layer.endMs > durationMs) {
             m_error = QStringLiteral("项目时长短于现有图层。请先调整图层结束时间，避免丢失内容。");
             emit projectChanged(); return false;
+        }
+        if (layer.type != "group" && fps != m_project.fps
+            && (qint64(layer.startMs) * fps + 999) / 1000 >= (qint64(layer.endMs) * fps + 999) / 1000) {
+            m_error = QStringLiteral("此帧率下片段「%1」不会出现在任何一帧。请先延长该片段或选择其他帧率。").arg(layer.name);
+            emit projectChanged();
+            return false;
         }
     }
     if (width == m_project.width && height == m_project.height && fps == m_project.fps && durationMs == m_project.durationMs) return true;
@@ -509,10 +551,23 @@ bool EditorController::moveLayerInTime(const QString &id, int startMs) {
     return true;
 }
 
-void EditorController::shiftClipInTime(Layer &layer, int startMs) {
+int EditorController::movedClipEnd(const Layer &layer, int startMs) const {
+    const qint64 frames = firstFrameAtOrAfter(layer.endMs) - firstFrameAtOrAfter(layer.startMs);
+    const qint64 last = firstFrameAtOrAfter(startMs) + frames - 1;
+    if (frames < 1) return -1;
+    const int earliestEnd = int(last * 1000 / m_project.fps + 1);
+    const int latestEnd = int((last + 1) * 1000 / m_project.fps);
+    const int sourceEnd = layer.isMedia()
+        ? layer.mediaOriginMs + layer.mediaDurationMs + startMs - layer.startMs : durationMs();
+    const int availableEnd = qMin(latestEnd, qMin(sourceEnd, durationMs()));
+    if (availableEnd < earliestEnd) return -1;
+    return qBound(earliestEnd, layer.endMs + startMs - layer.startMs, availableEnd);
+}
+
+void EditorController::shiftClipInTime(Layer &layer, int startMs) const {
     const int delta = startMs - layer.startMs;
+    layer.endMs = movedClipEnd(layer, startMs);
     layer.startMs = startMs;
-    layer.endMs += delta;
     if (layer.isMedia()) layer.mediaOriginMs += delta;
     for (auto &effect : layer.layerEffects)
         if (effect.timeOriginMs) *effect.timeOriginMs += delta;
@@ -538,6 +593,12 @@ bool EditorController::splitSelectedLayer() {
 bool EditorController::splitLayer(const QString &id, int frame) {
     if (!canSplitLayer(id, frame)) return false;
     const int index = m_layerIndices.value(id);
+    if (std::any_of(m_project.layers.cbegin(), m_project.layers.cend(),
+                    [&](const Layer &layer) { return layer.matteId == id; })) {
+        emit editRejected(QStringLiteral("此片段正在用作图层蒙版。请先移除引用它的图层蒙版，再拆分源片段。"));
+        return false;
+    }
+    if (!canAddKeyframes(Project::keyframeCount(m_project.layers.at(index)))) return false;
     const int cutMs = int(qint64(frame) * 1000 / m_project.fps);
     // Retain the original keyframes on each piece so interpolation across the cut is unchanged.
     Layer continuation = m_project.layers.at(index);
@@ -551,6 +612,12 @@ bool EditorController::splitLayer(const QString &id, int frame) {
     reindexLayers();
     emit projectChanged();
     return true;
+}
+
+bool EditorController::canAddKeyframes(qsizetype count) {
+    if (count == 0 || m_project.keyframeCount() + count <= Project::MaxKeyframes) return true;
+    emit editRejected(QStringLiteral("此操作将超过工程可保存的 20 万个关键帧。请先减少关键帧。"));
+    return false;
 }
 
 bool EditorController::setPolygonSides(const QString &id, int sides) {
@@ -627,7 +694,7 @@ bool EditorController::setLayerAnchor(const QString &id, double x, double y) {
     if (!layer || isEffectivelyLocked(*layer) || layer->type == "camera" || layer->type == "group"
         || !std::isfinite(x) || !std::isfinite(y)) return false;
     const double time = frameTimeMs(m_currentFrame);
-    const auto size = PositionTrack::value(*layer, "scale", time);
+    const auto size = PositionTrack::artworkSizeAt(*layer, time);
     if (std::abs(x / size.x()) > 10000 || std::abs(y / size.y()) > 10000) return false;
     const double dx = x - layer->anchorX * size.x(), dy = y - layer->anchorY * size.y();
     if (dx == 0 && dy == 0) return false;
@@ -672,7 +739,7 @@ CameraPose EditorController::cameraPoseAt(const Layer &camera, double time) cons
     time = qBound(double(camera.startMs), time, double(camera.endMs));
     const auto placement = placementFor(camera, time);
     const auto point = placement.map(PositionTrack::evaluate(camera, time));
-    return {point.x(), point.y(), PositionTrack::value(camera, "depth", time).x(),
+    return {point.x(), point.y(), PositionTrack::value(camera, "depth", time).x() + placement.depth,
         PositionTrack::value(camera, "fov", time).x(), camera.perspective,
         PositionTrack::value(camera, "rotation", time).x() + placement.angle, PositionTrack::cameraEffectsAt(camera, time)};
 }
@@ -836,9 +903,9 @@ EditorController::LayerGeometry EditorController::layerGeometryAt(const Layer &l
         point = pose->point + (point - placement.map(layer.pathBindingPosition));
         pathAngle = pose->angle;
     }
-    const double depth = PositionTrack::value(layer, "depth", time).x();
+    const double depth = PositionTrack::value(layer, "depth", time).x() + placement.depth;
     const double rotation = PositionTrack::value(layer, "rotation", time).x();
-    const auto size = PositionTrack::value(layer, "scale", time);
+    const auto size = PositionTrack::artworkSizeAt(layer, time);
     auto projected = camera ? Projection::project(m_project.width, m_project.height, *camera, point, depth)
         : ProjectionResult{point, 1.0, std::isfinite(point.x()) && std::isfinite(point.y())};
     projected.scale *= placement.scale;
@@ -863,6 +930,8 @@ QVariantMap EditorController::projectedLayerAtTime(const QString &id, double tim
         {"visible", projected.visible && isEffectivelyVisible(layer)}};
     if (layer.type == "path")
         result.insert("drawProgress", PositionTrack::value(layer, "drawProgress", time).x());
+    if (layer.type == "text")
+        result.insert("fontSize", PositionTrack::value(layer, "fontSize", time).x());
     if (!layer.animation.isEmpty()) {
         for (const QString &property : {QStringLiteral("fillColor"), QStringLiteral("strokeColor")}) {
             if (!keysFor(layer, property).isEmpty())
@@ -993,6 +1062,7 @@ void EditorController::addPositionKeyframe() {
     const double sceneTimeMs = frameTimeMs(m_currentFrame);
     if (sceneTimeMs < layer->startMs || sceneTimeMs >= layer->endMs) return;
     if (keyIndexAtFrame(*layer, m_currentFrame) >= 0) return;
+    if (!canAddKeyframes(1)) return;
     const QPointF position = PositionTrack::evaluate(*layer, sceneTimeMs);
     remember();
     PositionTrack::setKey(*findLayer(m_selectedId), sceneTimeMs, position);
@@ -1040,7 +1110,7 @@ bool EditorController::allowsTrack(const Layer &layer, const QString &property) 
     if (property == "volume") return layer.isMedia() && layer.mediaHasAudio;
     if (property == "pathProgress") return layer.hasArtwork();
     if (property == "drawProgress") return layer.type == "path";
-    if (layer.type == "group") return property == "position" || property == "rotation" || property == "uniformScale";
+    if (layer.type == "group") return false;
     if (layer.type == "audio") return false;
     if (property == "position" || property == "depth" || property == "rotation") return true;
     if (layer.type == "camera") return property == "fov" || PositionTrack::isCameraEffect(property);
@@ -1125,6 +1195,8 @@ bool EditorController::editAnimatedProperty(const QString &id, const QString &pr
     const auto time = propertyEditTime(*layer, keysFor(*layer, property));
     const QPointF value(x, y);
     if (!time || PositionTrack::value(*layer, property, *time) == value) return false;
+    const auto &keys = keysFor(*layer, property);
+    if (!keys.isEmpty() && keyIndexAtFrame(*layer, keys, m_currentFrame) < 0 && !canAddKeyframes(1)) return false;
     const bool changesArtwork = keysFor(*layer, property).isEmpty()
         && (PositionTrack::supportsAppearanceTrack(*layer, property) || property == "scale");
     remember();
@@ -1140,6 +1212,43 @@ bool EditorController::hasPropertyKey(const QString &id, const QString &property
     if (index < 0) return false;
     const Layer &layer = m_project.layers.at(index);
     return keyIndexAtFrame(layer, keysFor(layer, property), frame, exactTime) >= 0;
+}
+
+QVariantMap EditorController::propertyKeyValue(const QString &id, const QString &property, int frame, double exactTime) const {
+    const auto index = m_layerIndices.value(id, -1);
+    if (index < 0) return {};
+    const auto &layer = m_project.layers.at(index);
+    const auto &keys = keysFor(layer, property);
+    const int key = keyIndexAtFrame(layer, keys, frame, exactTime);
+    if (key < 0) return {};
+    const auto value = keys.at(key).position;
+    const bool alpha = PositionTrack::isAppearanceColor(property);
+    const auto effect = LayerEffects::resolveTrack(layer, property);
+    if (alpha || property == "fogColor" || (effect.parameter && effect.parameter->color))
+        return {{"color", PositionTrack::colorFromValue(value, alpha)}, {"alpha", alpha}};
+    return {{"x", value.x()}, {"y", value.y()}, {"vector", property == "position" || property == "scale"}};
+}
+
+bool EditorController::setPropertyKeyValue(const QString &id, const QString &property, int frame, double exactTime,
+                                           const QPointF &value) {
+    const auto *layer = findLayer(id);
+    if (!layer || isEffectivelyLocked(*layer) || !allowsTrack(*layer, property)
+        || !PositionTrack::validValue(*layer, property, value)) return false;
+    const auto &keys = keysFor(*layer, property);
+    const int key = keyIndexAtFrame(*layer, keys, frame, exactTime);
+    if (key < 0) return false;
+    if (keys.at(key).position == value) return true;
+    remember();
+    editKeys(*findLayer(id), property)[key].position = value;
+    notifyLayerUpdate(id);
+    return true;
+}
+
+bool EditorController::setPropertyKeyColor(const QString &id, const QString &property, int frame, double exactTime,
+                                           const QColor &color) {
+    return color.isValid() && propertyKeyValue(id, property, frame, exactTime).contains("color")
+        && setPropertyKeyValue(id, property, frame, exactTime,
+            PositionTrack::colorValue(color, PositionTrack::isAppearanceColor(property)));
 }
 
 QString EditorController::propertyKeyEasing(const QString &id, const QString &property, int frame, double exactTime) const {
@@ -1231,13 +1340,18 @@ bool EditorController::togglePropertyKey(const QString &id, const QString &prope
     const int index = keyIndexAtFrame(*layer, keys, frame);
     const QPointF value = PositionTrack::value(*layer, property, time);
     if (index < 0 && !PositionTrack::validValue(*layer, property, value)) return false;
+    if (index < 0 && !canAddKeyframes(1)) return false;
     remember();
     layer = findLayer(id);
     auto &track = editKeys(*layer, property);
     if (index < 0) PositionTrack::setKey(track, time, value);
     else {
         track.removeAt(index);
-        if (track.isEmpty()) PositionTrack::setBase(*layer, property, value);
+        if (track.isEmpty()) {
+            PositionTrack::setBase(*layer, property, value);
+            if (PositionTrack::supportsAppearanceTrack(*layer, property) || property == "scale")
+                syncArtworkAsset(*layer);
+        }
     }
     emit projectChanged();
     return true;
@@ -1278,7 +1392,11 @@ bool EditorController::removePropertyKey(const QString &id, const QString &prope
     auto &updated = *findLayer(id);
     auto &track = editKeys(updated, property);
     track.removeAt(key);
-    if (track.isEmpty()) PositionTrack::setBase(updated, property, value);
+    if (track.isEmpty()) {
+        PositionTrack::setBase(updated, property, value);
+        if (PositionTrack::supportsAppearanceTrack(updated, property) || property == "scale")
+            syncArtworkAsset(updated);
+    }
     notifyLayerUpdate(id);
     return true;
 }
@@ -1304,6 +1422,7 @@ bool EditorController::pastePropertyKey(const QString &id, const QString &proper
         || frame < 0 || frame > maxFrame() || time < layer->startMs || time >= layer->endMs) return false;
     const int index = keyIndexAtFrame(*layer, keysFor(*layer, property), frame, exactTime);
     if (exactTime >= 0 && index < 0) return false;
+    if (index < 0 && !canAddKeyframes(1)) return false;
     remember();
     auto &track = editKeys(*findLayer(id), property);
     if (index >= 0) { track[index].position = m_copiedKey.position; track[index].easing = m_copiedKey.easing; }
@@ -1361,6 +1480,11 @@ void EditorController::syncArtworkAsset(const Layer &layer) {
     asset.pathOutHandles = layer.pathOutHandles;
     asset.text = layer.text;
     asset.fontSize = layer.fontSize;
+    asset.textLayoutSize = layer.textLayoutSize;
+    asset.autoTextBounds = layer.autoTextBounds;
+    asset.fontFamily = layer.fontFamily;
+    asset.letterSpacing = layer.letterSpacing;
+    asset.lineSpacing = layer.lineSpacing;
     asset.bitmap = layer.bitmap;
     asset.bitmapBounds = layer.bitmapBounds;
     emit assetsChanged();
@@ -1429,21 +1553,22 @@ QVariantMap EditorController::layerViewData(const Layer &layer, const LinkedLaye
     QVariantMap propertyKeys;
     QVariantList maskPoints;
     for (const QPointF &point : layer.maskPoints) maskPoints.append(QVariantMap{{"x", point.x()}, {"y", point.y()}});
-    for (const PositionKeyframe &key : layer.positionKeys) keyTimes.append(key.timeMs);
+    if (layer.type != "group")
+        for (const PositionKeyframe &key : layer.positionKeys) keyTimes.append(key.timeMs);
     propertyKeys.insert("position", keyTimes);
-    for (auto track = layer.animation.cbegin(); track != layer.animation.cend(); ++track) {
+    for (auto track = layer.animation.cbegin(); layer.type != "group" && track != layer.animation.cend(); ++track) {
         QVariantList times;
         for (const auto &key : track.value()) times.append(key.timeMs);
         propertyKeys.insert(track.key(), times);
     }
-    const auto pivot = layer.placement.map({layer.x, layer.y});
     return {{"id", layer.id}, {"name", layer.name}, {"type", layer.type}, {"groupId", layer.groupId}, {"parentId", layer.parentId},
         {"trackId", layer.timelineTrackId()}, {"trackName", m_project.trackNames.value(layer.timelineTrackId(), layer.name)},
         {"collapsed", layer.collapsed}, {"hiddenInTimeline", hiddenInTimeline(layer)},
-        {"groupX", pivot.x()}, {"groupY", pivot.y()}, {"groupScale", layer.placement.scale}, {"groupAngle", layer.placement.angle},
         {"x", layer.x}, {"y", layer.y}, {"width", layer.width}, {"height", layer.height},
         {"hasEditableFill", layer.hasEditableFill()}, {"hasEditableStroke", layer.hasEditableStroke()},
         {"color", layer.color}, {"strokeColor", layer.strokeColor}, {"strokeWidth", layer.strokeWidth}, {"pathClosed", layer.pathClosed}, {"visible", layer.visible}, {"effectiveVisible", isEffectivelyVisible(layer)}, {"locked", isEffectivelyLocked(layer)}, {"ownLocked", layer.locked}, {"rotation", layer.rotation}, {"text", layer.text}, {"fontSize", layer.fontSize}, {"positionKeys", keyTimes},
+        {"fontFamily", layer.fontFamily}, {"letterSpacing", layer.letterSpacing}, {"lineSpacing", layer.lineSpacing},
+        {"textLayoutSize", layer.textReferenceSize()}, {"autoTextBounds", layer.autoTextBounds},
         {"depth", layer.depth}, {"fov", layer.fov}, {"perspective", layer.perspective},
         {"focusDistance", layer.effects.focusDistance}, {"focusRange", layer.effects.focusRange},
         {"blur", layer.effects.blur}, {"fogStart", layer.effects.fogStart}, {"fogRange", layer.effects.fogRange},
@@ -1688,7 +1813,14 @@ bool EditorController::createTextAt(double x, double y) {
     if (!std::isfinite(x) || !std::isfinite(y) || std::abs(x) > 1000000 || std::abs(y) > 1000000) return false;
     Layer layer; layer.type = QStringLiteral("text");
     layer.name = QStringLiteral("文字 ") + QString::number(m_project.layers.size() + 1);
-    layer.width = 400; layer.height = 120; layer.x = x + 200; layer.y = y + 60; layer.color = m_drawingColor;
+    layer.autoTextBounds = true;
+    layer.textLayoutSize = layer.fontSize;
+    layer.width = 400;
+    layer.height = 120;
+    fitTextBounds(layer);
+    layer.x = x + layer.width * layer.anchorX;
+    layer.y = y + layer.height * layer.anchorY;
+    layer.color = m_drawingColor;
     appendArtwork(std::move(layer));
     return true;
 }
@@ -1702,8 +1834,36 @@ bool EditorController::sampleDrawingColor(const QImage &image, double x, double 
 bool EditorController::setLayerText(const QString &id, const QString &text, double fontSize) {
     Layer *layer = findLayer(id);
     if (!layer || isEffectivelyLocked(*layer) || layer->type != QLatin1String("text") || text.size() > maximumLayerTextLength() || !std::isfinite(fontSize) || fontSize < 1 || fontSize > 10000 || (layer->text == text && layer->fontSize == fontSize)) return false;
-    remember(); layer = findLayer(id); layer->text = text; layer->fontSize = fontSize;
-    syncArtworkAsset(*layer); notifyLayerUpdate(id); return true;
+    remember();
+    layer = findLayer(id);
+    layer->text = text;
+    PositionTrack::setBase(*layer, "fontSize", {fontSize, 0});
+    fitTextBounds(*layer);
+    syncArtworkAsset(*layer);
+    notifyLayerUpdate(id);
+    return true;
+}
+
+bool EditorController::setLayerTextContent(const QString &id, const QString &text) {
+    const auto *layer = findLayer(id);
+    return layer && setLayerText(id, text, layer->fontSize);
+}
+
+bool EditorController::setLayerTypography(const QString &id, const QString &family, double letters, double lines) {
+    auto *layer = findLayer(id);
+    if (!layer || layer->type != "text" || isEffectivelyLocked(*layer) || family.size() > 256
+        || !std::isfinite(letters) || std::abs(letters) > Layer::MaxTextSpacing
+        || !std::isfinite(lines) || std::abs(lines) > Layer::MaxTextSpacing
+        || (family == layer->fontFamily && letters == layer->letterSpacing && lines == layer->lineSpacing)) return false;
+    remember();
+    layer = findLayer(id);
+    layer->fontFamily = family;
+    layer->letterSpacing = letters;
+    layer->lineSpacing = lines;
+    fitTextBounds(*layer);
+    syncArtworkAsset(*layer);
+    notifyLayerUpdate(id);
+    return true;
 }
 
 bool EditorController::setLayerRotation(const QString &id, double rotation) {
@@ -1777,6 +1937,9 @@ bool EditorController::setLayerGeometry(const QString &id, double x, double y, d
     const double scaleTime = scaleIndex >= 0 ? scaleKeys.at(scaleIndex).timeMs : sceneTimeMs;
     const QPointF position(x, y);
     const bool positionChanged = PositionTrack::evaluate(*layer, sceneTimeMs) != position;
+    const qsizetype newKeys = (positionChanged && !layer->positionKeys.isEmpty() && positionIndex < 0 ? 1 : 0)
+        + (sizeChanged && !scaleKeys.isEmpty() && scaleIndex < 0 ? 1 : 0);
+    if (!canAddKeyframes(newKeys)) return false;
     const bool hasScaleAnimation = !scaleKeys.isEmpty();
     if (!positionChanged && !sizeChanged) return false;
     remember();

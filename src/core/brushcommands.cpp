@@ -108,7 +108,15 @@ QString EditorController::clippedBrushOutline(const QString &id, double width, d
     if (!layer.isVectorBrush() || (!editedPoints.isEmpty() && editedPoints.size() != layer.pathPoints.size())) return {};
     const auto scale = QTransform::fromScale(width, height);
     const auto ink = brushInk(layer, width, height, strokeWidth, editedPoints, progress);
-    return VectorPath::toSvg(applyBrushClips(ink, layer, scale, brushCutouts(layer, scale)).simplified());
+    auto outline = applyBrushClips(ink, layer, scale, {}).simplified();
+    const auto cutouts = brushCutouts(layer, scale);
+    if (!cutouts.isEmpty()) {
+        // The QML shape fills this outline with the odd-even rule. Keeping the
+        // clipped erasures as separate contours avoids merging touching edges.
+        const auto holes = outline.intersected(cutouts).simplified();
+        outline.addPath(holes);
+    }
+    return VectorPath::toSvg(outline);
 }
 
 bool EditorController::eraseBrushSegment(const QString &id, QPointF from, QPointF to, double radius,

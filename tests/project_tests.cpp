@@ -6,6 +6,7 @@
 #include <QSettings>
 #include <QScopeGuard>
 #include <QStandardPaths>
+#include <functional>
 
 #include "core/projectstore.h"
 #include "core/editorcontroller.h"
@@ -13,6 +14,20 @@
 #include "core/positiontrack.h"
 #include "core/projection.h"
 #include "core/mediasafety.h"
+
+static bool openWithLegacyGroup(EditorController &editor, const QTemporaryDir &dir, const QString &id,
+                                const std::function<void(Layer &)> &configure) {
+    const auto path = dir.filePath("legacy-group-fixture.luma");
+    const auto url = QUrl::fromLocalFile(path);
+    Project project;
+    if (!editor.saveAs(url) || !ProjectStore::load(path, &project)) return false;
+    for (auto &layer : project.layers) {
+        if (layer.id != id || layer.type != "group") continue;
+        configure(layer);
+        return ProjectStore::save(path, project) && editor.openProject(url);
+    }
+    return false;
+}
 
 class ProjectTests : public QObject {
     Q_OBJECT
@@ -77,6 +92,7 @@ private slots:
     void simpleSvgCanBecomeEditablePathSafely();
     void selectionMaskPersistsInLayerCoordinates();
     void groupControlsMembersAndPersists();
+    void groupRowsKeepTheirPlaceWhenExpanded();
     void characterGroupPreservesAnimationAndStacking();
     void characterGroupAnimatesAlongsideMembers();
     void nullControlsArmHierarchyWithoutPoseJumps();
@@ -86,10 +102,14 @@ private slots:
     void proceduralEffectsKeepPhaseThroughClipEdits();
     void reparentingAndLoadingKeepHeadersAboveArtwork();
     void undoCanvasMoveRestoresRangeSelection();
-    void groupDragUsesMemberDepthUnderPerspective();
     void groupedMediaRefreshesFileStatusAfterGesture();
     void linkedArtworkUsesLocalValidatedBytes();
     void projectSaveLimitPreservesExistingFile();
+    void splitAndDuplicateRespectSaveBudget();
+    void fractionalFrameMovesKeepVisibleDuration();
+    void matteSourceSplitRequiresRemovingReferences();
+    void nonAdjacentGroupingMatchesCanvasOrder();
+    void removingLastFillKeyUpdatesLibrary();
     void bulkKeyframeLoadIsSortedAndRejectsDuplicates();
     void versionTwoDoesNotInferShapeOwnershipFromNames();
     void versionThreeKeepsExplicitAssetLinks();
@@ -103,6 +123,9 @@ private slots:
     void cameraCutAndAnimatedLensUseTheSameFrame();
     void defaultCameraFillsGapsAndPreservesOldProjects();
     void cameraEffectsFollowDepthAndPersist();
+    void parentDepthMovesCameraWithoutJump();
+    void oldParentLinksPreserveDepthUntilRebound();
+    void textFontSizeKeysScaleAroundTheAnchor();
     void audioSourceTimeSurvivesEditingAndReopen();
     void previewEditsStayConsistentAcrossManyFrames();
     void selectedLayerDataUsesPublishedModelRows();
@@ -254,7 +277,9 @@ void ProjectTests::trackDropResolvesCollisionsAndKeepsAnimation() {
     QVERIFY(editor.setLayerTiming(obstacle, 2000, 3000));
     QVERIFY(editor.createGroupForLayer(obstacle));
     const auto group = editor.selectedId();
-    QVERIFY(editor.setGroupTransform(group, 650, 400, 1.5, 35));
+    QVERIFY(openWithLegacyGroup(editor, directory, group, [](Layer &layer) {
+        layer.placement = {{175, 80}, 1.5, 35};
+    }));
     editor.addShape("ellipse");
     const auto moving = editor.selectedId();
     QVERIFY(editor.setLayerTiming(moving, 3500, 4500));
@@ -797,6 +822,103 @@ void ProjectTests::audioSourceTimeSurvivesEditingAndReopen() {
     QCOMPARE(editor.propertyAtFrame(rightId, "volume", 75).value("x").toDouble(), 100.0);
 }
 
+void ProjectTests::textFontSizeKeysScaleAroundTheAnchor() {
+    QTemporaryDir directory;
+    EditorController editor(nullptr, directory.path());
+    QVERIFY(editor.createTextAt(80, 100));
+    const auto id = editor.selectedId();
+    const auto initial = editor.projectedLayer(id, 0);
+    QVERIFY(editor.togglePropertyKey(id, "fontSize", 0));
+    editor.seekFrame(30);
+    QVERIFY(editor.editAnimatedProperty(id, "fontSize", 144));
+    QVERIFY(editor.setPropertyKeyEasing(id, "fontSize", 30, "ease-in"));
+    const auto end = editor.projectedLayer(id, 30);
+    QCOMPARE(end.value("x"), initial.value("x"));
+    QCOMPARE(end.value("y"), initial.value("y"));
+    QCOMPARE(end.value("width").toDouble(), 2 * initial.value("width").toDouble());
+    QCOMPARE(editor.propertyAtFrame(id, "fontSize", 15).value("x").toDouble(), 90.);
+    const auto path = QUrl::fromLocalFile(directory.filePath("font-size.luma"));
+    QVERIFY(editor.saveAs(path));
+    QVERIFY(editor.openProject(path));
+    QCOMPARE(editor.projectedLayer(id, 30), end);
+}
+
+void ProjectTests::parentDepthMovesCameraWithoutJump() {
+    QTemporaryDir directory;
+    EditorController editor(nullptr, directory.path());
+    editor.addShape("rectangle");
+    const auto artwork = editor.selectedId();
+    editor.addCamera();
+    const auto camera = editor.selectedId();
+    editor.addNullObject();
+    const auto parent = editor.selectedId();
+    editor.setLayerDepth(parent, 200);
+    const auto scale = [&](int frame) {
+        return editor.projectedLayer(artwork, frame).value("scale").toDouble();
+    };
+    const auto before = scale(0);
+    QVERIFY(editor.setLayerParent(camera, parent));
+    QCOMPARE(scale(0), before);
+    QVERIFY(editor.togglePropertyKey(parent, "depth", 0));
+    editor.seekFrame(30);
+    editor.setLayerDepth(parent, 500);
+    QVERIFY(editor.setPropertyKeyEasing(parent, "depth", 30, "cubic-in"));
+    QVERIFY(scale(30) > scale(15));
+    QVERIFY(scale(15) > before);
+    const auto bound = scale(30);
+    QVERIFY(editor.setLayerParent(camera, {}));
+    QCOMPARE(scale(30), bound);
+    const auto path = QUrl::fromLocalFile(directory.filePath("depth.luma"));
+    QVERIFY(editor.saveAs(path));
+    QVERIFY(editor.openProject(path));
+    QCOMPARE(scale(30), bound);
+}
+
+void ProjectTests::oldParentLinksPreserveDepthUntilRebound() {
+    QTemporaryDir dir;
+    const auto path = dir.filePath("legacy-depth.luma");
+    Project project;
+    Layer parent;
+    parent.id = "parent";
+    parent.type = "null";
+    parent.width = parent.height = 1;
+    parent.x = parent.y = 0;
+    parent.depth = 200;
+    Layer camera;
+    camera.id = "camera";
+    camera.type = "camera";
+    camera.depth = -500;
+    camera.parentId = parent.id;
+    Layer artwork;
+    artwork.id = "shape";
+    project.layers = {parent, camera, artwork};
+    QVERIFY(ProjectStore::save(path, project));
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    auto json = QJsonDocument::fromJson(file.readAll()).object();
+    file.close();
+    json["version"] = 21;
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QVERIFY(file.write(QJsonDocument(json).toJson()) > 0);
+    file.close();
+    EditorController editor(nullptr, dir.path());
+    const auto url = QUrl::fromLocalFile(path);
+    QVERIFY(editor.openProject(url));
+    const auto scale = [&] { return editor.projectedLayer(artwork.id, 0).value("scale").toDouble(); };
+    const auto legacy = scale();
+    QVERIFY(legacy > 0);
+    editor.setLayerDepth(parent.id, 300);
+    QCOMPARE(scale(), legacy);
+    QVERIFY(editor.save());
+    QVERIFY(editor.openProject(url));
+    QCOMPARE(scale(), legacy);
+    QVERIFY(editor.setLayerParent(camera.id, {}));
+    QVERIFY(editor.setLayerParent(camera.id, parent.id));
+    QCOMPARE(scale(), legacy);
+    editor.setLayerDepth(parent.id, 350);
+    QVERIFY(scale() > legacy);
+}
+
 void ProjectTests::cameraEffectsFollowDepthAndPersist() {
     QTemporaryDir directory;
     EditorController editor(nullptr, directory.path());
@@ -813,14 +935,14 @@ void ProjectTests::cameraEffectsFollowDepthAndPersist() {
     editor.setLayerDepth(camera, -1000);
     QVERIFY(editor.setCameraEffect(camera, "focusDistance", 1000));
     QVERIFY(editor.setCameraEffect(camera, "focusRange", 300));
-    QVERIFY(editor.setCameraEffect(camera, "blur", 24));
+    QVERIFY(editor.setCameraEffect(camera, "blur", 100));
     QVERIFY(editor.setCameraEffect(camera, "fogStart", 1200));
     QVERIFY(editor.setCameraEffect(camera, "fogRange", 1000));
     QVERIFY(editor.setCameraEffect(camera, "fog", 60));
     QVERIFY(editor.setFogColor(camera, QColor("#90aacc")));
     QCOMPARE(editor.projectedLayer(near, 0).value("blur").toDouble(), 0);
     QCOMPARE(editor.projectedLayer(near, 0).value("fog").toDouble(), 0);
-    QCOMPARE(editor.projectedLayer(far, 0).value("blur").toDouble(), 24);
+    QCOMPARE(editor.projectedLayer(far, 0).value("blur").toDouble(), 100);
     QCOMPARE(editor.projectedLayer(far, 0).value("fog").toDouble(), 0.6);
     QVERIFY(editor.togglePropertyKey(camera, "focusDistance", 0));
     QVERIFY(editor.togglePropertyKey(camera, "fog", 0));
@@ -834,11 +956,12 @@ void ProjectTests::cameraEffectsFollowDepthAndPersist() {
     QVERIFY(editor.projectedLayer(near, 15).value("blur").toDouble() > 0);
     QVERIFY(editor.projectedLayer(far, 15).value("blur").toDouble() > 0);
     QCOMPARE(editor.projectedLayer(far, 15).value("fogColor").value<QColor>(), QColor("#a0bbdd"));
-    QCOMPARE(editor.projectedLayer(near, 30).value("blur").toDouble(), 24.);
+    QCOMPARE(editor.projectedLayer(near, 30).value("blur").toDouble(), 100.);
     QCOMPARE(editor.projectedLayer(far, 30).value("blur").toDouble(), 0.);
     const auto path = QUrl::fromLocalFile(directory.filePath("effects.luma"));
     QVERIFY(editor.saveAs(path));
     QVERIFY(editor.openProject(path));
+    QCOMPARE(editor.projectedLayer(near, 30).value("blur").toDouble(), 100.);
     QCOMPARE(editor.projectedLayer(far, 0).value("fogColor").value<QColor>(), QColor("#90aacc"));
     QCOMPARE(editor.projectedLayer(far, 15).value("fog").toDouble(), 0.8);
     editor.toggleVisibility(camera);
@@ -1644,6 +1767,11 @@ void ProjectTests::missingImageCanBeRelinkedWithoutLosingEdits() {
     QVERIFY(reopened.layers().first().toMap().value("missing").toBool());
     QVERIFY(reopened.relinkImage(id, QUrl::fromLocalFile(movedPath)));
     QVERIFY(!reopened.layers().first().toMap().value("missing").toBool());
+    QCOMPARE(reopened.assets().size(), 1);
+    QVERIFY(!reopened.assets().first().toMap().value("missing").toBool());
+    QVERIFY(reopened.packageProject(QUrl::fromLocalFile(directory.path())));
+    QTRY_VERIFY(!reopened.packaging());
+    QVERIFY2(QFile::exists(reopened.packagedProjectPath()), qPrintable(reopened.packageStatus()));
     QCOMPARE(reopened.positionAtFrame(id, 0).value("x").toDouble(), 300.0);
     reopened.undo();
     QVERIFY(reopened.layers().first().toMap().value("missing").toBool());
@@ -2579,6 +2707,53 @@ void ProjectTests::selectionMaskPersistsInLayerCoordinates() {
     QCOMPARE(reopened.layers().first().toMap().value("maskPoints").toList(), mask);
 }
 
+void ProjectTests::groupRowsKeepTheirPlaceWhenExpanded() {
+    QTemporaryDir directory;
+    EditorController editor(nullptr, directory.path());
+    editor.addShape("rectangle");
+    const auto first = editor.selectedId();
+    QVERIFY(editor.setLayerTiming(first, 200, 1500));
+    QVERIFY(editor.createGroupForSelected());
+    const auto mouth = editor.selectedId();
+    QVERIFY(editor.renameLayer(mouth, QStringLiteral("口")));
+    editor.addShape("ellipse");
+    const auto other = editor.selectedId();
+    QVERIFY(editor.createGroupForSelected());
+    const auto yawn = editor.selectedId();
+    QVERIFY(editor.renameLayer(yawn, QStringLiteral("欠")));
+    editor.addShape("rectangle");
+    const auto crossing = editor.selectedId();
+    QVERIFY(editor.setLayerTiming(crossing, 1000, 2200));
+    QVERIFY(editor.setLayerGroup(crossing, mouth));
+    editor.addShape("rectangle");
+    const auto separated = editor.selectedId();
+    QVERIFY(editor.setLayerTiming(separated, 3000, 4100));
+    QVERIFY(editor.setLayerGroup(separated, mouth));
+    QVERIFY(editor.setGroupCollapsed(mouth, true));
+    QVERIFY(editor.setGroupCollapsed(yawn, true));
+    const auto rowIds = [&] {
+        QStringList ids;
+        for (const auto &row : editor.timelineRows()) ids << row.toMap().value("id").toString();
+        return ids;
+    };
+    const auto original = editor.projectedLayer(crossing, 40);
+    QCOMPARE(rowIds(), (QStringList{yawn, mouth}));
+    const auto summary = editor.groupSummary(mouth);
+    QCOMPARE(summary.value("tracks").toInt(), 3);
+    QCOMPARE(summary.value("clips").toInt(), 3);
+    QCOMPARE(summary.value("coveredMs").toInt(), 3100);
+    QCOMPARE(summary.value("spans").toList().at(1).toList(), (QVariantList{1000, 1500, 2}));
+    QVERIFY(editor.setGroupCollapsed(mouth, false));
+    QCOMPARE(rowIds(), (QStringList{yawn, mouth, separated, crossing, first}));
+    QVERIFY(editor.setGroupCollapsed(yawn, false));
+    QCOMPARE(rowIds(), (QStringList{yawn, other, mouth, separated, crossing, first}));
+    QCOMPARE(editor.projectedLayer(crossing, 40), original);
+    QVERIFY(editor.setLayerTiming(crossing, 1600, 2200));
+    QCOMPARE(editor.groupSummary(mouth).value("coveredMs").toInt(), 3000);
+    QVERIFY(!editor.togglePropertyKey(mouth, "position", 0));
+    QVERIFY(!editor.editAnimatedProperty(mouth, "rotation", 30));
+}
+
 void ProjectTests::groupControlsMembersAndPersists() {
     EditorController editor;
     editor.addShape(QStringLiteral("rectangle"));
@@ -2620,14 +2795,14 @@ void ProjectTests::characterGroupAnimatesAlongsideMembers() {
     editor.selectLayerRow("mouth", false, true);
     QVERIFY(editor.createGroupForSelected());
     const auto group = editor.selectedId();
-    for (const auto &property : {"position", "rotation", "uniformScale"})
-        QVERIFY(editor.togglePropertyKey(group, property, 0));
-    const auto origin = editor.positionAtFrame(group, 0);
-    const QPointF pivot(origin["x"].toDouble(), origin["y"].toDouble());
-    editor.seekFrame(30);
-    QVERIFY(editor.setGroupTransform(group, pivot.x() + 120, pivot.y() + 30, 1.5, 40));
-    for (const auto &property : {"position", "rotation", "uniformScale"})
-        QVERIFY(editor.hasPropertyKey(group, property, 30));
+    const QPointF pivot(480, 270);
+    QVERIFY(openWithLegacyGroup(editor, folder, group, [&](Layer &layer) {
+        layer.x = pivot.x(); layer.y = pivot.y();
+        layer.positionKeys = {{0, pivot}, {1000, pivot + QPointF(120, 30)}};
+        layer.animation["rotation"] = {{0, {}}, {1000, {40, 0}}};
+        layer.animation["uniformScale"] = {{0, {1, 0}}, {1000, {1.5, 0}}};
+    }));
+    QVERIFY(!editor.togglePropertyKey(group, "position", 60));
     const auto compare = [&](int frame, QPointF offset, double scale, double angle) {
         for (const auto &part : {"head", "eye-L", "eye-R", "mouth"}) {
             const auto base = reference.projectedLayer(part, frame);
@@ -2644,18 +2819,15 @@ void ProjectTests::characterGroupAnimatesAlongsideMembers() {
     compare(0, {}, 1, 0);
     compare(15, {60, 15}, 1.25, 20);
     compare(30, {120, 30}, 1.5, 40);
-    editor.undo();
-    compare(15, {}, 1, 0);
-    editor.redo();
-    compare(15, {60, 15}, 1.25, 20);
     const auto file = QUrl::fromLocalFile(folder.filePath("animated-face.luma"));
     QVERIFY(editor.saveAs(file));
     QVERIFY(editor.openProject(file));
     compare(15, {60, 15}, 1.25, 20);
     editor.seekFrame(15);
-    QVERIFY(editor.ungroup(group));
+    QSignalSpy rejected(&editor, &EditorController::editRejected);
+    QVERIFY(!editor.ungroup(group));
+    QCOMPARE(rejected.size(), 1);
     compare(15, {60, 15}, 1.25, 20);
-    editor.undo();
     compare(30, {120, 30}, 1.5, 40);
 }
 
@@ -2949,13 +3121,10 @@ void ProjectTests::nullControlsArmHierarchyWithoutPoseJumps() {
     poseMatches(editor.projectedLayer(hand, 20), linked);
     editor.undo();
     poseMatches(editor.projectedLayer(hand, 28), afterSave);
-    // Group motion applies once to an entire rig, including the Null.
+    // Organizing the rig preserves its parent-child animation.
     editor.selectAllLayers();
     QVERIFY(editor.createGroupForSelected());
-    const auto group = editor.selectedId();
-    const QPointF groupPivot = getPoint(editor.positionAtFrame(group, 20));
-    QVERIFY(editor.setGroupTransform(group, groupPivot.x() + 60, groupPivot.y(), 1, 0));
-    QVERIFY(QLineF(getPoint(editor.projectedLayer(hand, 20)), getPoint(linked) + QPointF(60, 0)).length() < 1e-7);
+    poseMatches(editor.projectedLayer(hand, 28), afterSave);
 }
 
 void ProjectTests::characterGroupPreservesAnimationAndStacking() {
@@ -2970,11 +3139,13 @@ void ProjectTests::characterGroupPreservesAnimationAndStacking() {
     QCOMPARE(editor.selectedIds(), parts);
     QVERIFY(editor.createGroupForSelected());
     const auto group = editor.selectedId();
-    const auto groupData = editor.layers().first().toMap();
-    const QPointF origin(groupData["groupX"].toDouble(), groupData["groupY"].toDouble());
+    const QPointF origin(480, 270);
     const QPointF target(535, 254);
     constexpr double scale = 1.25, angle = -14;
-    QVERIFY(editor.setGroupTransform(group, target.x(), target.y(), scale, angle));
+    const auto configure = [&](Layer &layer) {
+        layer.x = origin.x(); layer.y = origin.y();
+        layer.placement = {target - Projection::rotate(origin * scale, angle), scale, angle};
+    };
     const auto checkFrames = [&](const EditorController &current, bool transformed) {
         for (const auto &id : parts) {
             for (int f = 0; f <= editor.maxFrame(); ++f) {
@@ -2991,10 +3162,11 @@ void ProjectTests::characterGroupPreservesAnimationAndStacking() {
             }
         }
     };
-    checkFrames(editor, true);
+    checkFrames(editor, false);
     editor.undo();
     checkFrames(editor, false);
     editor.redo();
+    QVERIFY(openWithLegacyGroup(editor, dir, group, configure));
     checkFrames(editor, true);
     editor.selectLayer("eye-L");
     QVERIFY(editor.reorderSelectedLayers("eye-R", true));
@@ -3107,27 +3279,6 @@ void ProjectTests::undoCanvasMoveRestoresRangeSelection() {
     QCOMPARE(editor.selectedIds(), (QStringList{"eye-L", "eye-R", "mouth"}));
 }
 
-void ProjectTests::groupDragUsesMemberDepthUnderPerspective() {
-    EditorController editor;
-    editor.addShape("ellipse");
-    const auto eye = editor.selectedId();
-    editor.moveLayer(eye, 500, 350);
-    editor.setLayerDepth(eye, 1200);
-    QVERIFY(editor.createGroupForSelected());
-    const auto group = editor.selectedId();
-    editor.addCamera();
-    QVERIFY(editor.setLayerRotation(editor.selectedId(), 25));
-    const auto before = editor.projectedLayer(eye, 0);
-    const auto gizmo = editor.groupGizmo(group);
-    QVERIFY(qAbs(gizmo["pivotX"].toDouble() - before["x"].toDouble()) < 1e-7);
-    QVERIFY(qAbs(gizmo["pivotY"].toDouble() - before["y"].toDouble()) < 1e-7);
-    const auto delta = editor.worldDeltaFromCanvas(100, 20, gizmo["projectionScale"].toDouble());
-    QVERIFY(editor.setGroupTransform(group, 500 + delta["x"].toDouble(), 350 + delta["y"].toDouble(), 1, 0));
-    const auto after = editor.projectedLayer(eye, 0);
-    QVERIFY(qAbs(after["x"].toDouble() - before["x"].toDouble() - 100) < 1e-7);
-    QVERIFY(qAbs(after["y"].toDouble() - before["y"].toDouble() - 20) < 1e-7);
-}
-
 void ProjectTests::groupedMediaRefreshesFileStatusAfterGesture() {
     QTemporaryDir dir;
     const auto file = dir.filePath("eye.png");
@@ -3136,18 +3287,118 @@ void ProjectTests::groupedMediaRefreshesFileStatusAfterGesture() {
     QVERIFY(eye.save(file));
     EditorController editor(nullptr, dir.path());
     QVERIFY(editor.addImage(QUrl::fromLocalFile(file)));
+    const auto member = editor.selectedId();
     QVERIFY(editor.createGroupForSelected());
-    const auto group = editor.selectedId();
+    const auto initial = editor.positionAtFrame(member, 0);
     editor.beginContinuousEdit();
-    QVERIFY(editor.setGroupTransform(group, 300, 400, 1, 0));
+    editor.moveLayer(member, 300, 400);
     QVERIFY(!editor.layers().at(1).toMap().value("missing").toBool());
     QVERIFY(QFile::rename(file, dir.filePath("moved.png")));
-    for (int i = 1; i <= 20; ++i) QVERIFY(editor.setGroupTransform(group, 300 + i, 400, 1, 0));
+    for (int i = 1; i <= 20; ++i) editor.moveLayer(member, 300 + i, 400);
     editor.endContinuousEdit();
     QVERIFY(editor.layerModel()->index(1, 0).data(Qt::UserRole).toMap().value("missing").toBool());
     editor.undo();
-    QCOMPARE(editor.layers().first().toMap().value("groupScale").toDouble(), 1.);
-    QCOMPARE(editor.layers().first().toMap().value("groupX").toDouble(), 960.);
+    QCOMPARE(editor.positionAtFrame(member, 0), initial);
+}
+
+void ProjectTests::splitAndDuplicateRespectSaveBudget() {
+    QTemporaryDir directory;
+    const auto path = directory.filePath("key-budget.luma");
+    Project project;
+    Layer clip;
+    clip.id = "clip";
+    clip.name = "clip";
+    for (int i = 0; i < 100000; ++i) clip.positionKeys.append({i * 0.04, {double(i), 0}});
+    project.layers.append(clip);
+    QVERIFY(ProjectStore::save(path, project));
+    EditorController editor(nullptr, directory.path());
+    QVERIFY(editor.openProject(QUrl::fromLocalFile(path)));
+    QVERIFY(editor.splitLayer(clip.id, 30));
+    const auto tail = editor.selectedId();
+    QSignalSpy rejected(&editor, &EditorController::editRejected);
+    QVERIFY(!editor.splitLayer(tail, 60));
+    QVERIFY(!editor.duplicateSelectedLayers());
+    QVERIFY(!editor.togglePropertyKey(tail, "rotation", 60));
+    QCOMPARE(rejected.size(), 3);
+    QCOMPARE(editor.layers().size(), 2);
+    QVERIFY(editor.save());
+    QVERIFY(editor.takeRecoverySnapshot());
+    QVERIFY(editor.openProject(QUrl::fromLocalFile(path)));
+    QCOMPARE(editor.layers().size(), 2);
+}
+
+void ProjectTests::fractionalFrameMovesKeepVisibleDuration() {
+    QTemporaryDir directory;
+    EditorController editor(nullptr, directory.path());
+    QVERIFY(editor.configureProject(480, 320, 60, 5000));
+    editor.addShape("rectangle");
+    const auto clip = editor.selectedId();
+    QVERIFY(editor.setLayerTiming(clip, 16, 33));
+    QVERIFY(editor.projectedLayer(clip, 1).value("visible").toBool());
+    QVERIFY(!editor.configureProject(480, 320, 24, 5000));
+    QCOMPARE(editor.fps(), 60);
+    QVERIFY(editor.moveLayerInTime(clip, 0));
+    QVERIFY(editor.projectedLayer(clip, 0).value("visible").toBool());
+    QVERIFY(!editor.projectedLayer(clip, 1).value("visible").toBool());
+    QVERIFY(editor.moveLayerInTime(clip, 16));
+    QVERIFY(!editor.projectedLayer(clip, 0).value("visible").toBool());
+    QVERIFY(editor.projectedLayer(clip, 1).value("visible").toBool());
+    QVERIFY(!editor.projectedLayer(clip, 2).value("visible").toBool());
+}
+
+void ProjectTests::matteSourceSplitRequiresRemovingReferences() {
+    QTemporaryDir directory;
+    EditorController editor(nullptr, directory.path());
+    editor.addShape("rectangle");
+    const auto target = editor.selectedId();
+    editor.addShape("ellipse");
+    const auto source = editor.selectedId();
+    QVERIFY(editor.setLayerMatte(target, source, true, 10));
+    QSignalSpy rejected(&editor, &EditorController::editRejected);
+    QVERIFY(!editor.splitLayer(source, 60));
+    QCOMPARE(rejected.size(), 1);
+    QCOMPARE(editor.layers().size(), 2);
+    QCOMPARE(editor.layers().first().toMap().value("matteId").toString(), source);
+    QVERIFY(editor.setLayerMatte(target, {}, false, 0));
+    QVERIFY(editor.splitLayer(source, 60));
+}
+
+void ProjectTests::nonAdjacentGroupingMatchesCanvasOrder() {
+    QTemporaryDir directory;
+    EditorController editor(nullptr, directory.path());
+    editor.addShape("rectangle");
+    const auto first = editor.selectedId();
+    editor.addShape("rectangle");
+    const auto middle = editor.selectedId();
+    editor.addShape("rectangle");
+    const auto front = editor.selectedId();
+    editor.selectLayer(first);
+    editor.selectLayerRow(front, true, false);
+    QVERIFY(editor.createGroupForSelected());
+    const auto group = editor.selectedId();
+    QCOMPARE(editor.layers().first().toMap().value("id").toString(), middle);
+    QCOMPARE(editor.timelineRows().first().toMap().value("id").toString(), group);
+    editor.selectLayer(front);
+    editor.selectLayerRow(first, false, true);
+    QVERIFY(!editor.selectedIds().contains(middle));
+    QVERIFY(editor.setGroupCollapsed(group, true));
+    QCOMPARE(editor.timelineRows().first().toMap().value("id").toString(), group);
+}
+
+void ProjectTests::removingLastFillKeyUpdatesLibrary() {
+    QTemporaryDir directory;
+    EditorController editor(nullptr, directory.path());
+    editor.setDrawingColor(Qt::red);
+    editor.addShape("rectangle");
+    const auto clip = editor.selectedId();
+    QVERIFY(editor.togglePropertyKey(clip, "fillColor", 0));
+    editor.setLayerColor(clip, Qt::green);
+    QVERIFY(editor.togglePropertyKey(clip, "fillColor", 0));
+    QCOMPARE(editor.assets().first().toMap().value("color").value<QColor>(), QColor(Qt::green));
+    editor.undo();
+    QCOMPARE(editor.assets().first().toMap().value("color").value<QColor>(), QColor(Qt::red));
+    QVERIFY(editor.removePropertyKey(clip, "fillColor", 0));
+    QCOMPARE(editor.assets().first().toMap().value("color").value<QColor>(), QColor(Qt::green));
 }
 
 QTEST_GUILESS_MAIN(ProjectTests)

@@ -159,6 +159,11 @@ Item {
                         editor.selectLayer(key.layerId)
                         editor.seekFrame(frame)
                     }
+                    onDoubleClicked: mouse => {
+                        if (mouse.button === Qt.LeftButton && track.selection.enabled && !track.clip.locked)
+                            track.timeline.editKeyValue(marker.key.layerId, marker.key.property, track.label,
+                                                        marker.originalFrame, marker.modelData)
+                    }
                     onCanceled: {
                         marker.dragFrame = -1
                         track.selection.moveDelta = 0
@@ -209,6 +214,12 @@ Item {
             objectName: "deletePropertyKey"; theme: track.theme; text: "删除关键帧"
             enabled: keyMenu.writable && keyMenu.hasKey
             onTriggered: if (enabled) track.controller.removePropertyKey(keyMenu.layerId, keyMenu.trackName, keyMenu.targetFrame, keyMenu.targetTime)
+        }
+        StyledMenuItem {
+            objectName: "editPropertyKeyValue"; theme: track.theme; text: "编辑关键帧数值…"
+            enabled: keyMenu.writable && keyMenu.hasKey
+            onTriggered: if (enabled)
+                track.timeline.editKeyValue(keyMenu.layerId, keyMenu.trackName, track.label, keyMenu.targetFrame, keyMenu.targetTime)
         }
         StyledMenuItem {
             objectName: "editPropertyKeyEasing"; theme: track.theme; text: "编辑缓动曲线"

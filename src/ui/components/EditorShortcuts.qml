@@ -112,7 +112,10 @@ Item {
             command("展开或收起片段关键帧", ["Ctrl+`"], () => timelinePanel.toggleTracks(host.selectedLayer.trackId), () => editing && animated),
             command("添加摄像机", ["Ctrl+Alt+Shift+C"], () => controller.addCamera()),
             command("添加或删除位置关键帧", ["Alt+Shift+P"], () => toggleKey("position"), () => editing && animated),
-            command("添加或删除缩放关键帧", ["Alt+Shift+S"], () => toggleKey(["group", "null"].includes(host.selectedLayer.type) ? "uniformScale" : "scale"),
+            command("添加或删除缩放／字号关键帧", ["Alt+Shift+S"], () => {
+                const type = host.selectedLayer.type
+                toggleKey(type === "null" ? "uniformScale" : type === "text" ? "fontSize" : "scale")
+            },
                 () => editing && animated && !["camera", "audio"].includes(host.selectedLayer.type)),
             command("添加或删除旋转关键帧", ["Alt+Shift+R"], () => toggleKey("rotation"), () => editing && animated),
             command("添加或删除不透明度关键帧", ["Alt+Shift+T"], () => toggleKey("opacity"), () => editing && animated && host.selectedLayer.type !== "camera"),

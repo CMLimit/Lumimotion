@@ -72,6 +72,40 @@ int EditorController::copiedKeyframeCount() const {
     return int(m_copiedKeyframes.size());
 }
 
+int EditorController::adjacentKeyframe(int frame, bool forward) const {
+    if (m_navigationRevision != m_projectRevision || m_navigationSelection != m_selectedIds) {
+        m_navigationRevision = m_projectRevision;
+        m_navigationSelection = m_selectedIds;
+        m_navigationKeyframes.clear();
+        const QSet<QString> selected(m_selectedIds.cbegin(), m_selectedIds.cend());
+        for (const auto &layer : m_project.layers) {
+            if (layer.type == "group" || (!selected.isEmpty() && !selected.contains(layer.id) && !selected.contains(layer.groupId)))
+                continue;
+            const qint64 first = firstFrameAtOrAfter(layer.startMs);
+            const qint64 last = qMin(qint64(maxFrame()), firstFrameAtOrAfter(layer.endMs) - 1);
+            if (first > last) continue;
+            const auto add = [&](const QVector<PositionKeyframe> &keys) {
+                auto key = std::lower_bound(keys.cbegin(), keys.cend(), double(layer.startMs),
+                    [](const PositionKeyframe &entry, double time) { return entry.timeMs < time; });
+                for (; key != keys.cend() && key->timeMs < layer.endMs; ++key)
+                    m_navigationKeyframes.append(int(qBound(first, qRound64(key->timeMs * m_project.fps / 1000), last)));
+            };
+            add(layer.positionKeys);
+            for (const auto &keys : layer.animation) add(keys);
+        }
+        auto &frames = m_navigationKeyframes;
+        std::sort(frames.begin(), frames.end());
+        frames.erase(std::unique(frames.begin(), frames.end()), frames.end());
+    }
+    const auto &frames = m_navigationKeyframes;
+    if (forward) {
+        const auto next = std::upper_bound(frames.cbegin(), frames.cend(), frame);
+        return next == frames.cend() ? -1 : *next;
+    }
+    const auto current = std::lower_bound(frames.cbegin(), frames.cend(), frame);
+    return current == frames.cbegin() ? -1 : *std::prev(current);
+}
+
 QVector<EditorController::KeyframeEntry> EditorController::selectedKeyframes(const QVariantList &selection) const {
     if (selection.size() > Project::MaxKeyframes) return {};
     QVector<KeyframeEntry> result;

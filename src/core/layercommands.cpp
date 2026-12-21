@@ -1,24 +1,14 @@
 #include "editorcontroller.h"
 #include "positiontrack.h"
 
-#include <QRectF>
-#include <QPolygonF>
 #include <QSet>
 #include <QUuid>
 #include <algorithm>
-#include <array>
 #include <cmath>
 
 namespace {
 QString newId() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
 
-QRectF layerBounds(QPointF origin, QPointF size, QPointF anchor, double angle) {
-    const QPointF offset(anchor.x() * size.x(), anchor.y() * size.y());
-    QPolygonF corners;
-    for (const QPointF corner : {QPointF{}, QPointF(size.x(), 0), size, QPointF(0, size.y())})
-        corners << origin + Projection::rotate(corner - offset, angle);
-    return corners.boundingRect();
-}
 }
 
 LayerPlacement EditorController::groupedPlacement(const Layer &layer, double timeMs) const {
@@ -30,8 +20,9 @@ LayerPlacement EditorController::groupedPlacement(const Layer &layer, double tim
 LayerPlacement EditorController::placementFor(const Layer &layer, double timeMs) const {
     const auto group = groupedPlacement(layer, timeMs);
     if (layer.parentId.isEmpty() && layer.parentOffset == LayerPlacement{}) return group;
-    const auto inherited = layer.parentId.isEmpty() ? layer.parentOffset
-        : layer.parentOffset.followedBy(parentPose(layer.parentId, timeMs));
+    auto parent = parentPose(layer.parentId, timeMs);
+    if (!layer.inheritParentDepth) parent.depth = 0;
+    const auto inherited = layer.parentOffset.followedBy(parent);
     return inherited.followedBy(group);
 }
 
@@ -52,12 +43,14 @@ LayerPlacement EditorController::parentPose(const QString &id, double timeMs) co
     auto world = m_parentPoses.value(current);
     for (auto it = pending.crbegin(); it != pending.crend(); ++it) {
         const auto &layer = **it;
-        const auto size = PositionTrack::value(layer, "scale", timeMs);
+        const auto size = PositionTrack::artworkSizeAt(layer, timeMs);
         const double scale = layer.type == "null" ? PositionTrack::value(layer, "uniformScale", timeMs).x()
             : layer.type == "camera" ? 1 : qBound(0.001, std::sqrt(size.x()) * std::sqrt(size.y()), 1000000.);
         const LayerPlacement local{PositionTrack::evaluate(layer, timeMs), scale,
-                                   PositionTrack::value(layer, "rotation", timeMs).x()};
+                                   PositionTrack::value(layer, "rotation", timeMs).x(),
+                                   PositionTrack::value(layer, "depth", timeMs).x()};
         // Group motion is applied once, after evaluating the independent rig.
+        if (!layer.inheritParentDepth) world.depth = 0;
         world = local.followedBy(layer.parentOffset).followedBy(world);
         m_parentPoses.insert(layer.id, world);
     }
@@ -118,13 +111,18 @@ bool EditorController::setLayerParent(const QString &id, const QString &parentId
     const double time = frameTimeMs(currentFrame());
     // Move the current world pose into the new parent's space without touching the child's keys.
     auto offset = layer->parentOffset;
-    if (!layer->parentId.isEmpty()) offset = offset.followedBy(parentPose(layer->parentId, time));
+    if (!layer->parentId.isEmpty()) {
+        auto previous = parentPose(layer->parentId, time);
+        if (!layer->inheritParentDepth) previous.depth = 0;
+        offset = offset.followedBy(previous);
+    }
     if (!parentId.isEmpty()) offset = offset.followedBy(parentPose(parentId, time).inverted());
     if (!offset.valid()) return false;
     remember();
     auto *updated = findLayer(id);
     updated->parentOffset = offset;
     updated->parentId = parentId;
+    updated->inheritParentDepth = true;
     notifyLayerUpdate(id);
     return true;
 }
@@ -132,13 +130,17 @@ bool EditorController::setLayerParent(const QString &id, const QString &parentId
 void EditorController::detachChildrenOf(const QSet<QString> &ids) {
     const double time = frameTimeMs(currentFrame());
     QHash<QString, LayerPlacement> offsets;
-    for (const auto &layer : std::as_const(m_project.layers))
-        if (ids.contains(layer.parentId) && !ids.contains(layer.id))
-            offsets.insert(layer.id, layer.parentOffset.followedBy(parentPose(layer.parentId, time)));
+    for (const auto &layer : std::as_const(m_project.layers)) {
+        if (!ids.contains(layer.parentId) || ids.contains(layer.id)) continue;
+        auto parent = parentPose(layer.parentId, time);
+        if (!layer.inheritParentDepth) parent.depth = 0;
+        offsets.insert(layer.id, layer.parentOffset.followedBy(parent));
+    }
     for (auto it = offsets.cbegin(); it != offsets.cend(); ++it) {
         auto *child = findLayer(it.key());
         if (it.value().valid()) child->parentOffset = it.value();
         child->parentId.clear();
+        child->inheritParentDepth = true;
     }
     m_parentPoseTime = -1;
     m_parentPoses.clear();
@@ -181,12 +183,17 @@ void EditorController::selectLayerRow(const QString &id, bool toggle, bool range
     const int index = m_layerIndices.value(id, -1);
     if (index < 0 || hiddenInTimeline(m_project.layers.at(index))) return;
     const int anchor = m_layerIndices.value(m_selectionAnchor, -1);
-    if (range && anchor >= 0 && !hiddenInTimeline(m_project.layers.at(anchor))) {
+    const int firstRow = anchor < 0 ? -1 : m_timelineRows.value(m_project.layers.at(anchor).timelineTrackId(), -1);
+    const int lastRow = m_timelineRows.value(m_project.layers.at(index).timelineTrackId(), -1);
+    if (range && firstRow >= 0 && lastRow >= 0) {
         if (!toggle) m_selectedIds.clear();
         QSet<QString> included(m_selectedIds.begin(), m_selectedIds.end());
-        for (int i = qMin(anchor, index); i <= qMax(anchor, index); ++i) {
+        for (int i = 0; i < m_project.layers.size(); ++i) {
             const auto &layer = m_project.layers.at(i);
-            if (!hiddenInTimeline(layer) && !included.contains(layer.id)) m_selectedIds << layer.id;
+            const int row = m_timelineRows.value(layer.timelineTrackId(), -1);
+            if (row < qMin(firstRow, lastRow) || row > qMax(firstRow, lastRow)) continue;
+            if (firstRow == lastRow && (i < qMin(anchor, index) || i > qMax(anchor, index))) continue;
+            if (!included.contains(layer.id)) m_selectedIds << layer.id;
         }
         m_selectedId = id;
     } else if (toggle) {
@@ -216,30 +223,38 @@ bool EditorController::createGroupForLayer(const QString &id) { return groupLaye
 bool EditorController::groupLayers(const QStringList &ids) {
     if (ids.isEmpty()) return false;
     const QSet<QString> members(ids.begin(), ids.end());
-    QRectF bounds;
-    const double time = previewTimeMs();
-    int first = int(m_project.layers.size());
+    int front = -1;
     for (const QString &id : members) {
         const int i = m_layerIndices.value(id, -1);
         if (i < 0) return false;
         const Layer &layer = m_project.layers.at(i);
         if (isEffectivelyLocked(layer) || !layer.groupId.isEmpty() || layer.type == "group") return false;
-        first = qMin(first, i);
-        if (layer.type == "audio" || layer.type == "camera" || layer.type == "null") continue;
-        const auto placement = placementFor(layer, time);
-        bounds |= layerBounds(placement.map(PositionTrack::evaluate(layer, time)),
-                              PositionTrack::value(layer, "scale", time) * placement.scale,
-                              {layer.anchorX, layer.anchorY}, PositionTrack::value(layer, "rotation", time).x() + placement.angle);
+        front = qMax(front, i);
     }
     Layer group;
     group.id = newId(); group.type = "group"; group.endMs = durationMs();
     group.name = QStringLiteral("组 %1").arg(m_project.layers.size() + 1);
-    const auto pivot = bounds.isEmpty() ? QPointF(projectWidth() / 2., projectHeight() / 2.) : bounds.center();
-    group.x = pivot.x(); group.y = pivot.y();
-    // Grouping itself preserves the compositing order, including interleaved unrelated artwork.
+    // Keep the selected clips in paint order and place the group at the frontmost selected clip.
     remember();
-    for (Layer &layer : m_project.layers) if (members.contains(layer.id)) layer.groupId = group.id;
-    m_project.layers.insert(first, group);
+    QVector<Layer> remaining;
+    QVector<Layer> grouped{group};
+    int insertAt = 0;
+    for (int i = 0; i < m_project.layers.size(); ++i) {
+        Layer layer = m_project.layers.at(i);
+        if (members.contains(layer.id)) {
+            layer.groupId = group.id;
+            grouped.append(std::move(layer));
+        } else {
+            remaining.append(std::move(layer));
+        }
+        if (i == front) insertAt = int(remaining.size());
+    }
+    // A partially selected track may also have clips above the insertion point.
+    if (insertAt > 0 && insertAt < remaining.size()) {
+        const QString track = remaining.at(insertAt - 1).timelineTrackId();
+        while (insertAt < remaining.size() && remaining.at(insertAt).timelineTrackId() == track) ++insertAt;
+    }
+    m_project.layers = remaining.mid(0, insertAt) + grouped + remaining.mid(insertAt);
     Project::splitTracksByGroup(m_project.layers);
     reindexLayers(); selectOnly(group.id); emit projectChanged();
     return true;
@@ -284,6 +299,7 @@ bool EditorController::setClipGroups(const QVector<int> &indices, const QString 
     for (int index : indices) {
         const auto &clip = m_project.layers.at(index);
         if (isEffectivelyLocked(clip) || clip.type == "group" || clip.groupId == groupId) return false;
+        if (rejectAnimatedGroupChange(clip.groupId)) return false;
         const auto placement = groupedPlacement(clip, time).followedBy(destination);
         if (!placement.valid()) return false;
         placements.append(placement);
@@ -307,6 +323,7 @@ bool EditorController::setClipGroups(const QVector<int> &indices, const QString 
 bool EditorController::ungroup(const QString &groupId) {
     const auto *group = findLayer(groupId);
     if (!group || group->type != "group" || group->locked) return false;
+    if (rejectAnimatedGroupChange(groupId)) return false;
     const int at = m_layerIndices.value(groupId);
     remember();
     for (auto &layer : m_project.layers) {
@@ -315,37 +332,6 @@ bool EditorController::ungroup(const QString &groupId) {
     }
     m_project.layers.removeAt(at);
     reindexLayers(); pruneSelection(); emit projectChanged();
-    return true;
-}
-
-bool EditorController::setGroupTransform(const QString &id, double x, double y, double scale, double angle) {
-    auto *group = findLayer(id);
-    if (!group || group->type != "group" || group->locked || scale < 0.001 || scale > 1000
-        || !std::isfinite(angle) || !std::isfinite(scale)) return false;
-    if (!std::isfinite(x) || !std::isfinite(y)) return false;
-    const std::array<std::pair<QString, QPointF>, 3> values{{
-        {"position", {x, y}}, {"uniformScale", {scale, 0}}, {"rotation", {angle, 0}}
-    }};
-    const double time = frameTimeMs(m_currentFrame);
-    bool changed = false;
-    for (const auto &[property, value] : values) {
-        if (!PositionTrack::validValue(property, value)) return false;
-        changed |= PositionTrack::value(*group, property, time) != value;
-    }
-    if (!changed) return false;
-    remember();
-    group = findLayer(id);
-    for (const auto &[property, value] : values) {
-        if (PositionTrack::value(*group, property, time) == value) continue;
-        const auto &keys = keysFor(*group, property);
-        if (keys.isEmpty()) PositionTrack::setBase(*group, property, value);
-        else {
-            const int key = keyIndexAtFrame(*group, keys, m_currentFrame);
-            const double keyTime = key < 0 ? time : keys.at(key).timeMs;
-            PositionTrack::setKey(editKeys(*group, property), keyTime, value);
-        }
-    }
-    notifyLayerUpdate(id);
     return true;
 }
 
@@ -358,39 +344,6 @@ QVariantMap EditorController::layerDeltaFromCanvas(const QString &id, double x, 
     return {{"x", delta.x()}, {"y", delta.y()}};
 }
 
-QVariantMap EditorController::groupGizmo(const QString &id) const {
-    const int index = m_layerIndices.value(id, -1);
-    if (index < 0) return {};
-    const Layer &group = m_project.layers.at(index);
-    if (group.type != "group" || !group.visible) return {};
-    const double time = previewTimeMs();
-    QRectF bounds;
-    double meanDepth = 0;
-    int visibleCount = 0;
-    for (const auto &layer : m_project.layers) {
-        if (layer.groupId != id) continue;
-        const auto p = projectedLayerAtTime(layer.id, time);
-        if (!p.value("visible").toBool()) continue;
-        const double depth = PositionTrack::value(layer, "depth", time).x();
-        meanDepth += (depth - meanDepth) / ++visibleCount;
-        const double scale = p.value("scale").toDouble();
-        bounds |= layerBounds({p.value("x").toDouble(), p.value("y").toDouble()},
-                              QPointF(p.value("width").toDouble(), p.value("height").toDouble()) * scale,
-                              {layer.anchorX, layer.anchorY}, p.value("rotation").toDouble());
-    }
-    if (bounds.isEmpty()) return {};
-    const auto world = PositionTrack::evaluate(group, time);
-    const auto &camera = evaluatedCamera(time);
-    const auto pivot = camera ? Projection::project(projectWidth(), projectHeight(), *camera, world, meanDepth)
-                              : ProjectionResult{world, 1, true};
-    if (!pivot.visible) return {};
-    return {{"left", bounds.left()}, {"top", bounds.top()}, {"width", bounds.width()}, {"height", bounds.height()},
-            {"pivotX", pivot.center.x()}, {"pivotY", pivot.center.y()}, {"projectionScale", pivot.scale},
-            {"worldX", world.x()}, {"worldY", world.y()},
-            {"groupScale", PositionTrack::value(group, "uniformScale", time).x()},
-            {"groupAngle", PositionTrack::value(group, "rotation", time).x()}};
-}
-
 bool EditorController::duplicateSelectedLayers() {
     if (m_selectedIds.isEmpty()) return false;
     const QSet<QString> selected(m_selectedIds.begin(), m_selectedIds.end());
@@ -398,6 +351,10 @@ bool EditorController::duplicateSelectedLayers() {
     for (const auto &layer : std::as_const(m_project.layers))
         if (selected.contains(layer.id) || selected.contains(layer.groupId)) copies.insert(layer.id, newId());
     if (copies.isEmpty()) return false;
+    qsizetype extra = 0;
+    for (const auto &layer : std::as_const(m_project.layers))
+        if (copies.contains(layer.id)) extra += Project::keyframeCount(layer);
+    if (!canAddKeyframes(extra)) return false;
     QVector<Layer> duplicates;
     QHash<QString, QString> copiedTracks;
     int insert = 0;
@@ -469,6 +426,10 @@ bool EditorController::reorderSelectedLayers(const QString &targetId, bool after
 void EditorController::removeSelected() {
     if (m_selectedIds.isEmpty()) return;
     const QSet<QString> selected(m_selectedIds.begin(), m_selectedIds.end());
+    for (const auto &layer : std::as_const(m_project.layers)) {
+        if (selected.contains(layer.groupId) && !selected.contains(layer.id)
+            && rejectAnimatedGroupChange(layer.groupId)) return;
+    }
     for (const auto &layer : std::as_const(m_project.layers))
         if (selected.contains(layer.id) && isEffectivelyLocked(layer)) return;
     remember();
@@ -482,4 +443,11 @@ void EditorController::removeSelected() {
     m_project.layers.removeIf([&](const Layer &layer) { return selected.contains(layer.id); });
     if (selected.contains(m_project.defaultCameraId)) m_project.defaultCameraId.clear();
     reindexLayers(); selectOnly({}); emit projectChanged();
+}
+
+bool EditorController::rejectAnimatedGroupChange(const QString &groupId) {
+    const auto *group = std::as_const(*this).findLayer(groupId);
+    if (!group || group->type != "group" || Project::keyframeCount(*group) == 0) return false;
+    emit editRejected(QStringLiteral("此旧工程的图层组包含动画。为保留各帧的运动，目前不能解散该组或移动成员到组外。"));
+    return true;
 }

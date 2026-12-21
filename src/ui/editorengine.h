@@ -4,6 +4,8 @@
 #include "audiowaveform.h"
 #include "canvascolorsampler.h"
 #include "renderedmedia.h"
+#include "textartwork.h"
+#include "fontcatalog.h"
 #include "canvasnavigationinput.h"
 #include "mediatoolsinstaller.h"
 #include <QQmlApplicationEngine>
@@ -30,6 +32,11 @@ public:
         Q_UNUSED(sampler);
         static const int registered = qmlRegisterType<RenderedMedia>("LumiMotion.Native", 1, 0, "RenderedMedia");
         Q_UNUSED(registered);
+        static const int textArtwork = qmlRegisterType<TextArtwork>("LumiMotion.Native", 1, 0, "TextArtwork");
+        Q_UNUSED(textArtwork);
+        static const int fonts = qmlRegisterSingletonType<FontCatalog>("LumiMotion.Native", 1, 0,
+            "FontCatalog", [](QQmlEngine *, QJSEngine *) { return new FontCatalog; });
+        Q_UNUSED(fonts);
         static const int navigation = qmlRegisterType<CanvasNavigationInput>("LumiMotion.Native", 1, 0, "CanvasNavigationInput");
         Q_UNUSED(navigation);
         static const int waveform = qmlRegisterType<AudioWaveform>("LumiMotion.Native", 1, 0, "AudioWaveform");

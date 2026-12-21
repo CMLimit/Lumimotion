@@ -16,7 +16,7 @@
 #include <algorithm>
 
 namespace {
-constexpr int CurrentVersion = 21;
+constexpr int CurrentVersion = 24;
 constexpr qint64 MaxProjectBytes = 64 * 1024 * 1024;
 using Bitmaps = QHash<QString, QSharedPointer<const BitmapArtwork>>;
 
@@ -85,7 +85,9 @@ QJsonArray writeKeys(const QVector<PositionKeyframe> &keys) {
 }
 
 QJsonObject writePlacement(const LayerPlacement &pose) {
-    return {{"x", pose.offset.x()}, {"y", pose.offset.y()}, {"scale", pose.scale}, {"angle", pose.angle}};
+    QJsonObject result{{"x", pose.offset.x()}, {"y", pose.offset.y()}, {"scale", pose.scale}, {"angle", pose.angle}};
+    if (pose.depth != 0) result.insert("depth", pose.depth);
+    return result;
 }
 
 QJsonArray writeEffects(const QVector<LayerEffect> &effects) {
@@ -136,7 +138,8 @@ bool readPlacement(const QJsonValue &value, LayerPlacement &pose) {
     const auto data = value.toObject();
     double x, y;
     if (!finiteNumber(data, "x", &x) || !finiteNumber(data, "y", &y) || !finiteNumber(data, "scale", &pose.scale)
-        || !finiteNumber(data, "angle", &pose.angle)) return false;
+        || !finiteNumber(data, "angle", &pose.angle)
+        || (data.contains("depth") && !finiteNumber(data, "depth", &pose.depth))) return false;
     pose.offset = {x, y};
     return pose.valid();
 }
@@ -166,6 +169,13 @@ QJsonArray writeLayers(const QVector<Layer> &items, bool includeTiming, const QD
             {"depth", layer.depth}, {"fov", layer.fov}, {"perspective", layer.perspective}, {"sourcePath", layer.sourcePath},
             {"anchorX", layer.anchorX}, {"anchorY", layer.anchorY}, {"polygonSides", layer.polygonSides}, {"pathPoints", points},
             {"maskPoints", mask}};
+        if (!layer.fontFamily.isEmpty()) object.insert("fontFamily", layer.fontFamily);
+        if (layer.letterSpacing != 0) object.insert("letterSpacing", layer.letterSpacing);
+        if (layer.lineSpacing != 0) object.insert("lineSpacing", layer.lineSpacing);
+        if (layer.type == "text") {
+            object.insert("textLayoutSize", layer.textReferenceSize());
+            if (layer.autoTextBounds) object.insert("autoTextBounds", true);
+        }
         if (layer.hasLinkedFile() && QDir::isAbsolutePath(layer.sourcePath)) {
             const auto relative = projectDir.relativeFilePath(QDir::cleanPath(QDir::fromNativeSeparators(layer.sourcePath)));
             if (validRelativeSource(relative)) {
@@ -208,6 +218,7 @@ QJsonArray writeLayers(const QVector<Layer> &items, bool includeTiming, const QD
             if (!layer.trackId.isEmpty()) object.insert("trackId", layer.trackId);
             if (layer.placement != LayerPlacement{}) object.insert("placement", writePlacement(layer.placement));
             if (!layer.parentId.isEmpty()) object.insert("parentId", layer.parentId);
+            if (!layer.parentId.isEmpty() && !layer.inheritParentDepth) object.insert("inheritParentDepth", false);
             if (!layer.matteId.isEmpty()) object.insert("matte", QJsonObject{
                 {"source", layer.matteId}, {"inverted", layer.matteInverted}, {"feather", layer.matteFeather}});
             if (!layer.pathGuideId.isEmpty()) object.insert("pathGuide", QJsonObject{
@@ -294,6 +305,9 @@ bool readLayers(const QJsonArray &items, int durationMs, int version, const QDir
         if (version >= 11 && object.contains("parentId")) {
             layer.parentId = object.value("parentId").toString();
             if (!layer.canBeParented() || layer.parentId.isEmpty()) return fail(error, QStringLiteral("父级图层无效"));
+            if (version >= 24 && object.contains("inheritParentDepth") && !object.value("inheritParentDepth").isBool())
+                return fail(error, QStringLiteral("父级深度设置无效"));
+            layer.inheritParentDepth = version >= 22 && object.value("inheritParentDepth").toBool(true);
         }
         if (version >= 11 && object.contains("parentOffset")
             && (!layer.canBeParented() || !readPlacement(object.value("parentOffset"), layer.parentOffset)))
@@ -348,6 +362,26 @@ bool readLayers(const QJsonArray &items, int durationMs, int version, const QDir
             return fail(error, QStringLiteral("图层变换或文字无效"));
         if (object.contains("locked")) layer.locked = object.value("locked").toBool();
         if (object.contains("text")) layer.text = object.value("text").toString();
+        if (layer.type == "text") {
+            layer.textLayoutSize = layer.fontSize;
+            if (version >= 23) {
+                if ((object.contains("textLayoutSize") && (!finiteNumber(object, "textLayoutSize", &layer.textLayoutSize)
+                        || layer.textLayoutSize < 1 || layer.textLayoutSize > 10000))
+                    || (object.contains("autoTextBounds") && !object.value("autoTextBounds").isBool()))
+                    return fail(error, QStringLiteral("文字框属性无效"));
+                layer.autoTextBounds = object.value("autoTextBounds").toBool();
+            }
+        }
+        if (version >= 22 && layer.type == "text") {
+            if ((object.contains("fontFamily") && !object.value("fontFamily").isString())
+                || (object.contains("letterSpacing") && (!finiteNumber(object, "letterSpacing", &layer.letterSpacing)
+                    || std::abs(layer.letterSpacing) > Layer::MaxTextSpacing))
+                || (object.contains("lineSpacing") && (!finiteNumber(object, "lineSpacing", &layer.lineSpacing)
+                    || std::abs(layer.lineSpacing) > Layer::MaxTextSpacing)))
+                return fail(error, QStringLiteral("文字排版属性无效"));
+            layer.fontFamily = object.value("fontFamily").toString();
+            if (layer.fontFamily.size() > 256) return fail(error, QStringLiteral("文字字体名称过长"));
+        }
         if (object.contains("strokeColor")) {
             layer.strokeColor = QColor(object.value("strokeColor").toString());
             if (!layer.strokeColor.isValid()) return fail(error, QStringLiteral("描边颜色无效"));
@@ -469,7 +503,7 @@ bool readLayers(const QJsonArray &items, int durationMs, int version, const QDir
             fx.fogColor = QColor(effects.value("fogColor").toString());
             if (!finiteNumber(effects, "focusDistance", &fx.focusDistance) || fx.focusDistance < 0 || fx.focusDistance > 1000000
                 || !finiteNumber(effects, "focusRange", &fx.focusRange) || fx.focusRange < 0 || fx.focusRange > 1000000
-                || !finiteNumber(effects, "blur", &fx.blur) || fx.blur < 0 || fx.blur > 48
+                || !finiteNumber(effects, "blur", &fx.blur) || fx.blur < 0 || fx.blur > CameraEffects::MaxBlur
                 || !finiteNumber(effects, "fogStart", &fx.fogStart) || fx.fogStart < 0 || fx.fogStart > 1000000
                 || !finiteNumber(effects, "fogRange", &fx.fogRange) || fx.fogRange < 1 || fx.fogRange > 1000000
                 || !finiteNumber(effects, "fog", &fx.fog) || fx.fog < 0 || fx.fog > 100 || !fx.fogColor.isValid())
@@ -530,6 +564,7 @@ bool readLayers(const QJsonArray &items, int durationMs, int version, const QDir
             const auto tracks = object.value("animation").toObject();
             for (auto track = tracks.constBegin(); track != tracks.constEnd(); ++track) {
                 const QString property = track.key();
+                if (property == "fontSize" && version < 23) return fail(error, QStringLiteral("属性轨道无效"));
                 if (property != "rotation" && property != "scale" && property != "opacity" && property != "depth"
                     && property != "fov" && !(property == "volume" && version >= 9 && layer.isMedia())
                     && !(version >= 10 && layer.type == "camera" && PositionTrack::isCameraEffect(property))

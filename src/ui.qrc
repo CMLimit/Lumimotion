@@ -12,6 +12,7 @@
     <file alias="qml/components/AssetPanel.qml">ui/components/AssetPanel.qml</file>
     <file alias="qml/components/PreviewPanel.qml">ui/components/PreviewPanel.qml</file>
     <file alias="qml/components/CanvasViewport.qml">ui/components/CanvasViewport.qml</file>
+    <file alias="qml/components/CanvasTextEditor.qml">ui/components/CanvasTextEditor.qml</file>
     <file alias="qml/components/CanvasNavigationBar.qml">ui/components/CanvasNavigationBar.qml</file>
     <file alias="qml/components/ClipPlayback.qml">ui/components/ClipPlayback.qml</file>
     <file alias="qml/components/VectorArtwork.qml">ui/components/VectorArtwork.qml</file>
@@ -20,9 +21,10 @@
     <file alias="qml/components/LayerControlIcon.qml">ui/components/LayerControlIcon.qml</file>
     <file alias="qml/components/DrawingOverlay.qml">ui/components/DrawingOverlay.qml</file>
     <file alias="qml/components/TransformHandles.qml">ui/components/TransformHandles.qml</file>
-    <file alias="qml/components/GroupTransformOverlay.qml">ui/components/GroupTransformOverlay.qml</file>
+    <file alias="qml/components/GroupTrackCoverage.qml">ui/components/GroupTrackCoverage.qml</file>
     <file alias="qml/components/SelectionOverlay.qml">ui/components/SelectionOverlay.qml</file>
     <file alias="qml/components/InspectorPanel.qml">ui/components/InspectorPanel.qml</file>
+    <file alias="qml/components/FontPicker.qml">ui/components/FontPicker.qml</file>
     <file alias="qml/components/EditToolbar.qml">ui/components/EditToolbar.qml</file>
     <file alias="qml/components/TimelinePanel.qml">ui/components/TimelinePanel.qml</file>
     <file alias="qml/components/TimelineClip.qml">ui/components/TimelineClip.qml</file>
@@ -32,6 +34,7 @@
     <file alias="qml/components/TimelineBeatMarkers.qml">ui/components/TimelineBeatMarkers.qml</file>
     <file alias="qml/components/KeyframeSelection.qml">ui/components/KeyframeSelection.qml</file>
     <file alias="qml/components/KeyframeTrack.qml">ui/components/KeyframeTrack.qml</file>
+    <file alias="qml/components/KeyframeValueDialog.qml">ui/components/KeyframeValueDialog.qml</file>
     <file alias="qml/components/KeyframeCurve.qml">ui/components/KeyframeCurve.qml</file>
     <file alias="qml/components/KeyframeButton.qml">ui/components/KeyframeButton.qml</file>
     <file alias="qml/components/EasingDialog.qml">ui/components/EasingDialog.qml</file>

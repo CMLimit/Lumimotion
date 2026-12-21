@@ -8,7 +8,8 @@ Item {
     required property var controller
     required property real sceneScale
     required property real viewZoom
-    anchors.fill: targetShape
+    x: targetShape.editBounds.x; y: targetShape.editBounds.y
+    width: targetShape.editBounds.width; height: targetShape.editBounds.height
     z: 8
     Repeater {
         model: [{x: 0, y: 0}, {x: 1, y: 0}, {x: 1, y: 1}, {x: 0, y: 1}]
@@ -25,14 +26,34 @@ Item {
                 property point originalPosition
                 property real originalWidth
                 property real originalHeight
+                property real originalFontSize
+                property point fontScaleAxis
                 onPressed: mouse => {
                     start = mapToItem(handles.canvasItem, mouse.x, mouse.y)
                     originalPosition = handles.targetShape.localPosition
                     originalWidth = handles.targetShape.worldWidth; originalHeight = handles.targetShape.worldHeight
+                    if (handles.targetShape.modelData.type === "text") {
+                        if (handles.controller.playing) handles.controller.togglePlayback()
+                        const shape = handles.targetShape
+                        originalFontSize = shape.displayedFontSize
+                        const pivot = shape.mapToItem(handles.canvasItem, shape.width * shape.modelData.anchorRelativeX,
+                                                     shape.height * shape.modelData.anchorRelativeY)
+                        const corner = handles.mapToItem(handles.canvasItem, modelData.x * handles.width, modelData.y * handles.height)
+                        fontScaleAxis = Qt.point(corner.x - pivot.x, corner.y - pivot.y)
+                    }
                 }
                 onPositionChanged: mouse => {
                     if (!pressed || handles.sceneScale <= 0) return
                     const p = mapToItem(handles.canvasItem, mouse.x, mouse.y)
+                    if (handles.targetShape.modelData.type === "text") {
+                        const axis = fontScaleAxis
+                        const lengthSquared = axis.x * axis.x + axis.y * axis.y
+                        if (lengthSquared > 0.01) {
+                            const ratio = 1 + ((p.x - start.x) * axis.x + (p.y - start.y) * axis.y) / lengthSquared
+                            handles.targetShape.previewFontSize = Math.max(1, Math.min(10000, originalFontSize * ratio))
+                        }
+                        return
+                    }
                     const angle = (handles.targetShape.animatedRotation - handles.targetShape.cameraRoll) * Math.PI / 180
                     const cos = Math.cos(angle), sin = Math.sin(angle)
                     const dx = (p.x - start.x) / handles.sceneScale, dy = (p.y - start.y) / handles.sceneScale
@@ -50,6 +71,13 @@ Item {
                     handles.targetShape.previewDeltaY = sin * shiftX + cos * shiftY
                 }
                 onReleased: {
+                    if (handles.targetShape.modelData.type === "text") {
+                        const shape = handles.targetShape
+                        if (shape.previewFontSize > 0)
+                            handles.controller.editAnimatedProperty(shape.modelData.id, "fontSize", shape.previewFontSize)
+                        shape.resetTransformPreview()
+                        return
+                    }
                     if (handles.targetShape.previewWidth <= 0) return
                     const id = handles.targetShape.modelData.id, w = handles.targetShape.previewWidth, h = handles.targetShape.previewHeight
                     const shift = handles.controller.layerDeltaFromCanvas(id, handles.targetShape.previewDeltaX, handles.targetShape.previewDeltaY, 1)

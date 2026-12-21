@@ -29,7 +29,7 @@ Rectangle {
             color: bar.theme.foreground; font.family: bar.theme.displayFont
             HoverHandler { id: zoomHint }
             ToolTip.visible: zoomHint.hovered
-            ToolTip.text: "滚轮围绕指针缩放，按住空格并拖动平移"
+            ToolTip.text: "滚轮围绕指针缩放，中键拖动或按住空格拖动可平移"
         }
         ActionButton {
             objectName: "canvasZoomIn"

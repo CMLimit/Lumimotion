@@ -18,14 +18,14 @@ Item {
     // MultiEffect sizes its blur passes from the actual item geometry. Scale the effect's
     // geometry down before capture, then restore the projected size in the scene.
     readonly property real previewEdgeLimit: 1536 / Math.max(1, Screen.devicePixelRatio)
-    readonly property real samplingScale: exporting || !needsEffect
-        ? 1 : Math.min(1, previewEdgeLimit / Math.max(1, contentRect.width, contentRect.height))
+    readonly property real edgeLimit: exporting ? 4096 / Math.max(1, Screen.devicePixelRatio) : previewEdgeLimit
+    readonly property real samplingScale: Math.min(1, edgeLimit / Math.max(1, contentRect.width, contentRect.height))
     readonly property size samplingSize: Qt.size(Math.max(1, Math.ceil(buffer.width)),
                                                 Math.max(1, Math.ceil(buffer.height)))
 
     function bufferExtent(projected) {
         // Width, height, and samplingScale can notify independently during a camera move.
-        return exporting ? projected : Math.min(projected * samplingScale, previewEdgeLimit)
+        return Math.min(projected * samplingScale, edgeLimit)
     }
 
     data: Item {
@@ -40,13 +40,15 @@ Item {
             yScale: xScale
         }
         layer.enabled: effect.accelerated && effect.needsEffect && width > 0 && height > 0
+            && width <= effect.edgeLimit && height <= effect.edgeLimit
         layer.smooth: true
         layer.effect: MultiEffect {
             maskEnabled: effect.shaderMask
             maskSource: effect.maskSource
             blurEnabled: effect.blurRadius > 0
-            blurMax: 32
-            blur: effect.blurRadius * effect.samplingScale / 32
+            blurMax: 50
+            blurMultiplier: 1
+            blur: effect.blurRadius * effect.samplingScale / 100
             colorization: effect.fogAmount
             colorizationColor: effect.fogColor
             brightness: effect.fogAmount * 0.25

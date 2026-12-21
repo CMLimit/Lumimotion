@@ -27,10 +27,12 @@ protected:
     void mouseUngrabEvent() override;
 private:
     void setSpaceHeld(bool held);
+    void cancelPan();
+    void updatePanCursor();
     QPointer<QQuickWindow> m_window;
     QPointF m_lastDrag;
+    Qt::MouseButton m_panButton = Qt::NoButton;
     bool m_spaceHeld = false;
     bool m_spaceUsedForPan = false;
-    bool m_dragging = false;
     bool m_spaceEnabled = true;
 };

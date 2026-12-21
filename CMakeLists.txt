@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(LumiMotion VERSION 0.1.0 LANGUAGES CXX)
+project(LumiMotion VERSION 0.1.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -10,6 +10,10 @@ if(MSVC)
 endif()
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Test Concurrent Svg Multimedia)
+
+if(MSVC_VERSION EQUAL 1950 AND Qt6Core_VERSION VERSION_EQUAL "6.8.3")
+    message(WARNING "LumiMotion Release builds with MSVC 14.50 and Qt 6.8.3 can crash when opening a project. Use the MSVC v143 toolset for these releases.")
+endif()
 
 add_library(editor_core
     src/core/bitmapartwork.cpp src/core/bitmapartwork.h
@@ -43,6 +47,7 @@ add_library(editor_core
     src/core/recoverystore.h
     src/core/positiontrack.cpp
     src/core/positiontrack.h
+    src/core/textlayout.cpp src/core/textlayout.h
     src/core/easingcurve.cpp src/core/easingcurve.h
     src/core/projection.cpp
     src/core/projection.h
@@ -58,6 +63,8 @@ target_link_libraries(project_tests PRIVATE editor_core Qt6::Test)
 add_test(NAME project_tests COMMAND project_tests -o project-test-results.txt,txt)
 
 set(editor_ui_sources src/ui.qrc src/ui/focuscommitfilter.cpp src/ui/focuscommitfilter.h
+    src/ui/textartwork.cpp src/ui/textartwork.h
+    src/ui/fontcatalog.cpp src/ui/fontcatalog.h
     src/ui/mediatoolsinstaller.cpp src/ui/mediatoolsinstaller.h
     src/ui/audiowaveform.cpp src/ui/audiowaveform.h
     src/ui/canvascolorsampler.h
@@ -71,6 +78,7 @@ if(WIN32)
     set_target_properties(lumimotion PROPERTIES WIN32_EXECUTABLE TRUE)
     set(lumimotion_icon "${CMAKE_CURRENT_SOURCE_DIR}/assets/branding/lumimotion-icon.ico")
     set(lumimotion_resources "${CMAKE_CURRENT_BINARY_DIR}/lumimotion.rc")
+    set(lumimotion_build_toolchain "MSVC ${MSVC_VERSION}, Qt ${Qt6Core_VERSION}")
     configure_file(src/platform/lumimotion.rc.in "${lumimotion_resources}" @ONLY)
     set_property(SOURCE "${lumimotion_resources}" APPEND PROPERTY OBJECT_DEPENDS "${lumimotion_icon}")
     target_sources(lumimotion PRIVATE "${lumimotion_resources}")

@@ -29,6 +29,8 @@ QVariantMap EditorController::timelineRow(const QVariantList &layers, TrackRange
         row.insert("locked", allLocked);
         row.insert("ownLocked", allOwnLocked);
         row.insert("dropLocked", anyLocked);
+    } else {
+        row.insert("groupSummary", groupSummary(row.value("id").toString()));
     }
     row.insert("clips", clips);
     return row;
@@ -44,17 +46,53 @@ void EditorController::refreshTimelineRows(const QVariantList &layers) {
         m_timelineRows.insert(trackId, int(rows.size()));
         rows.append(timelineRow(layers, m_trackRanges.value(trackId)));
     };
-    // Artwork is stored back to front. Display its frontmost tracks first, leaving group headers above their members.
+    QVector<int> roots;
+    QHash<QString, QVector<TrackRange>> members;
+    // Keep artwork storage in paint order. Build the visible hierarchy from the
+    // same header positions whether a group is open or closed.
     for (int end = int(layers.size()); end > 0;) {
         const auto &layer = m_project.layers.at(end - 1);
         const auto range = m_trackRanges.value(layer.timelineTrackId());
         Q_ASSERT(range.end == end && range.first >= 0 && range.first < end);
-        if (!hiddenInTimeline(layer)) {
-            if (const auto parent = m_layerIndices.value(layer.groupId, -1); parent >= 0)
-                appendRow(m_project.layers.at(parent));
-            appendRow(layer);
-        }
+        if (layer.groupId.isEmpty()) roots.append(range.first);
+        else members[layer.groupId].append(range);
         end = range.first;
+    }
+    m_groupSummaries.clear();
+    for (auto group = members.cbegin(); group != members.cend(); ++group) {
+        QVector<std::pair<int, int>> endpoints;
+        int clipCount = 0;
+        for (const auto &track : group.value()) {
+            for (int i = track.first; i < track.end; ++i) {
+                const auto &clip = m_project.layers.at(i);
+                endpoints.append({clip.startMs, 1});
+                endpoints.append({clip.endMs, -1});
+                ++clipCount;
+            }
+        }
+        std::sort(endpoints.begin(), endpoints.end());
+        QVariantList spans;
+        int coverage = 0, coveredMs = 0, start = 0;
+        for (qsizetype i = 0; i < endpoints.size();) {
+            const int end = endpoints.at(i).first;
+            if (coverage > 0 && end > start) {
+                spans.append(QVariant::fromValue(QVariantList{start, end, coverage}));
+                coveredMs += end - start;
+            }
+            do { coverage += endpoints.at(i++).second; }
+            while (i < endpoints.size() && endpoints.at(i).first == end);
+            start = end;
+        }
+        m_groupSummaries.insert(group.key(), {{"tracks", int(group.value().size())}, {"clips", clipCount},
+                                            {"coveredMs", coveredMs}, {"spans", spans}});
+    }
+    for (int index : roots) {
+        const auto &layer = m_project.layers.at(index);
+        appendRow(layer);
+        if (layer.type != "group" || layer.collapsed) continue;
+        const auto tracks = members.constFind(layer.id);
+        if (tracks == members.cend()) continue;
+        for (const auto &track : tracks.value()) appendRow(m_project.layers.at(track.first));
     }
     m_timelineView.update(std::move(rows), "trackId");
 }
@@ -225,7 +263,7 @@ bool EditorController::canPlaceClipOnTrack(const QString &clipId, const QString 
     const auto &clip = m_project.layers.at(index);
     const auto target = m_trackRanges.value(trackId);
     return !isEffectivelyLocked(clip) && isCompatibleTrack(clip, target)
-        && canUseTrackTime(target, clipId, startMs, startMs + clip.endMs - clip.startMs);
+        && canUseTrackTime(target, clipId, startMs, movedClipEnd(clip, startMs));
 }
 
 int EditorController::timelineDropStart(const QString &clipId, const QString &trackId, int desiredMs, int approach) const {
@@ -236,7 +274,8 @@ int EditorController::timelineDropStart(const QString &clipId, const QString &tr
     if (isEffectivelyLocked(clip) || !isCompatibleTrack(clip, target)) return -1;
     const int length = clip.endMs - clip.startMs;
     const int start = qBound(0, desiredMs, durationMs() - length);
-    const int end = start + length;
+    const int end = movedClipEnd(clip, start);
+    if (end < 0) return -1;
     const bool fromRight = approach <= 0;
     const Layer *obstacle = nullptr;
     for (int i = target.first; i < target.end; ++i) {
@@ -251,7 +290,7 @@ int EditorController::timelineDropStart(const QString &clipId, const QString &tr
         const bool placeAfter = fromRight == (2 * overlap <= length);
         result = placeAfter ? obstacle->endMs : obstacle->startMs - length;
     }
-    return canUseTrackTime(target, clipId, result, result + length) ? result : -1;
+    return canUseTrackTime(target, clipId, result, movedClipEnd(clip, result)) ? result : -1;
 }
 
 bool EditorController::moveClipToTrack(const QString &clipId, const QString &trackId, int startMs) {
@@ -264,6 +303,7 @@ bool EditorController::moveClipToTrack(const QString &clipId, const QString &tra
     const auto target = m_trackRanges.value(trackId);
     const auto &destination = m_project.layers.at(target.first);
     if (clip.groupId != destination.groupId) {
+        if (rejectAnimatedGroupChange(clip.groupId)) return false;
         auto placement = groupedPlacement(source, previewTimeMs());
         if (!destination.groupId.isEmpty())
             placement = placement.followedBy(PositionTrack::groupPlacementAt(

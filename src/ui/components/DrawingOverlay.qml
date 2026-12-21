@@ -9,6 +9,7 @@ Item {
     property real viewZoom: 1
     readonly property real screenScale: canvasScale * viewZoom
     signal sampleRequested(real x, real y)
+    signal textRequested(real x, real y)
     property var nodes: []
     property point pointer: Qt.point(0, 0)
     property point dragStart: Qt.point(0, 0)
@@ -158,17 +159,15 @@ Item {
     }
     MouseArea {
         id: pointerArea
-        anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.CrossCursor
+        anchors.fill: parent; hoverEnabled: true; cursorShape: overlay.textMode ? Qt.IBeamCursor : Qt.CrossCursor
+        onClicked: mouse => { if (overlay.textMode) overlay.textRequested(mouse.x, mouse.y) }
         onPressed: mouse => {
             overlay.forceActiveFocus()
+            if (overlay.textMode) return
             const raw = overlay.canvasPoint(mouse.x, mouse.y)
             const position = overlay.nearStart(raw) ? raw : overlay.nextNode(raw, mouse.modifiers)
             overlay.pointer = position; overlay.dragStart = position; overlay.closedOnPress = false
             if (overlay.shapeMode) overlay.shapeDragging = true
-            else if (overlay.textMode) {
-                const point = overlay.world(overlay.pointer)
-                if (point.x !== undefined) overlay.controller.createTextAt(point.x, point.y)
-            }
             else if (overlay.eyedropperMode) overlay.sampleRequested(mouse.x / width, mouse.y / height)
             else if (overlay.eraserMode || overlay.localEraserMode) {
                 if (overlay.localEraserMode && overlay.controller.playing) overlay.controller.togglePlayback()

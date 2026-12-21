@@ -60,7 +60,7 @@ struct CameraScalar {
 constexpr CameraScalar cameraScalars[] = {
     {"focusDistance", &CameraEffects::focusDistance, 0, 1000000},
     {"focusRange", &CameraEffects::focusRange, 0, 1000000},
-    {"blur", &CameraEffects::blur, 0, 48},
+    {"blur", &CameraEffects::blur, 0, CameraEffects::MaxBlur},
     {"fogStart", &CameraEffects::fogStart, 0, 1000000},
     {"fogRange", &CameraEffects::fogRange, 1, 1000000},
     {"fog", &CameraEffects::fog, 0, 100},
@@ -158,6 +158,7 @@ QPointF PositionTrack::base(const Layer &layer, const QString &property) {
     if (property == "fillColor") return colorValue(layer.color, true);
     if (property == "strokeColor") return colorValue(layer.strokeColor, true);
     if (property == "strokeWidth") return {layer.strokeWidth, 0};
+    if (property == "fontSize") return {layer.fontSize, 0};
     if (property == "depth") return {layer.depth, 0};
     if (property == "fov") return {layer.fov, 0};
     if (property == "volume") return {layer.volume, 0};
@@ -187,6 +188,10 @@ void PositionTrack::setBase(Layer &layer, const QString &property, const QPointF
     else if (property == "fillColor") layer.color = colorFromValue(value, true);
     else if (property == "strokeColor") layer.strokeColor = colorFromValue(value, true);
     else if (property == "strokeWidth") layer.strokeWidth = value.x();
+    else if (property == "fontSize") {
+        layer.textLayoutSize = layer.textReferenceSize();
+        layer.fontSize = value.x();
+    }
     else if (property == "depth") layer.depth = value.x();
     else if (property == "fov") layer.fov = value.x();
     else if (property == "volume") layer.volume = value.x();
@@ -221,6 +226,7 @@ QPointF PositionTrack::value(const Layer &layer, const QString &property, double
     else if (property == "uniformScale") result.setX(qBound(0.001, result.x(), 1000.0));
     else if (property == "fov") result.setX(qBound(1.0, result.x(), 179.0));
     else if (property == "strokeWidth") result.setX(qBound(0.0, result.x(), Layer::MaxStrokeWidth));
+    else if (property == "fontSize") result.setX(qBound(1., result.x(), 10000.));
     else if (const auto *field = cameraScalar(property)) result.setX(qBound(field->minimum, result.x(), field->maximum));
     return result;
 }
@@ -238,6 +244,7 @@ bool PositionTrack::validValue(const QString &property, const QPointF &value) {
         return value.x() >= 0 && value.x() <= 100 && value.y() == 0;
     if (property == "uniformScale") return value.x() >= 0.001 && value.x() <= 1000 && value.y() == 0;
     if (property == "strokeWidth") return value.x() >= 0 && value.x() <= Layer::MaxStrokeWidth && value.y() == 0;
+    if (property == "fontSize") return value.x() >= 1 && value.x() <= 10000 && value.y() == 0;
     const bool withAlpha = isAppearanceColor(property);
     if (property == "fogColor" || withAlpha)
         return value.x() >= 0 && value.x() <= 0xffffff && value.x() == std::floor(value.x())
@@ -258,7 +265,16 @@ bool PositionTrack::isAppearanceColor(const QString &property) {
 bool PositionTrack::supportsAppearanceTrack(const Layer &layer, const QString &property) {
     if (property == "fillColor") return layer.hasEditableFill();
     if (property == "strokeColor" || property == "strokeWidth") return layer.hasEditableStroke();
+    if (property == "fontSize") return layer.type == "text";
     return false;
+}
+
+double PositionTrack::textScaleAt(const Layer &layer, double timeMs) {
+    return layer.type == "text" ? value(layer, QStringLiteral("fontSize"), timeMs).x() / layer.textReferenceSize() : 1;
+}
+
+QPointF PositionTrack::artworkSizeAt(const Layer &layer, double timeMs) {
+    return value(layer, QStringLiteral("scale"), timeMs) * textScaleAt(layer, timeMs);
 }
 
 bool PositionTrack::validValue(const Layer &layer, const QString &property, const QPointF &value) {

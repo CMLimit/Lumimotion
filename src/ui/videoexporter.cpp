@@ -62,9 +62,168 @@ bool writeVolumeEnvelope(const Layer &clip, const QString &path, const std::atom
     return file.flush();
 }
 
+struct AudioInputs {
+    QStringList args;
+    QStringList filters;
+    QString streams;
+    int inputIndex = -1;
+    int audioCount = 0;
+
+    bool append(const Layer &clip, qsizetype index, const QTemporaryDir &directory) {
+        if (!clip.mediaHasAudio) return true;
+        const auto media = MediaSource::identify(clip.sourcePath);
+        if (media.path.isEmpty()) return false;
+        const int sourceStartMs = clip.startMs - clip.mediaOriginMs;
+        // Compressed audio needs decoder preroll. Apply the exact cut to the decoded samples.
+        const int prerollMs = qMin(sourceStartMs, 1000);
+        const int seekMs = sourceStartMs - prerollMs;
+        args << "-protocol_whitelist" << "file" << "-f" << media.demuxer;
+        if (seekMs > 0) args << "-ss" << seconds(seekMs);
+        args << "-t" << seconds(prerollMs + clip.endMs - clip.startMs) << "-i" << media.path;
+        const int audioInput = ++inputIndex;
+        const QString label = QStringLiteral("[a%1]").arg(++audioCount);
+        const QString delay = QStringLiteral("adelay=%1:all=1%2").arg(clip.startMs).arg(label);
+        // Keep the source-relative time so the resampler can fill a late audio start with silence.
+        const QString prepared = QStringLiteral("[%1:a:0]atrim=start=%2,asetpts=PTS-%2/TB,"
+            "aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo")
+            .arg(audioInput).arg(seconds(prerollMs));
+        if (hasVolumeEnvelope(clip)) {
+            args << "-protocol_whitelist" << "file" << "-f" << "f32le" << "-ar" << "1000" << "-ac" << "1"
+                 << "-i" << volumeEnvelopePath(directory, index);
+            const QString audio = QStringLiteral("[clip%1]").arg(audioCount);
+            const QString gain = QStringLiteral("[gain%1]").arg(audioCount);
+            filters << prepared + audio;
+            // Interpolate between gain samples without overshoot or attenuating constant gain.
+            filters << QStringLiteral("[%1:a:0]aresample=48000:filter_size=2:phase_shift=0:linear_interp=1,"
+                "pan=stereo|c0=c0|c1=c0%2")
+                .arg(++inputIndex).arg(gain);
+            filters << audio + gain + QStringLiteral("amultiply,") + delay;
+        } else {
+            const double gain = clip.audioMuted ? 0 : PositionTrack::value(clip, VolumeTrack, clip.startMs).x() / 100;
+            const QString volume = gain == 1 ? QString() : QStringLiteral("volume=%1,").arg(gain, 0, 'g', 15);
+            filters << prepared + ',' + volume + delay;
+        }
+        streams += label;
+        return true;
+    }
+
+    void appendMixFile(const QString &path) {
+        args << "-i" << path;
+        const QString label = QStringLiteral("[a%1]").arg(++audioCount);
+        filters << QStringLiteral("[%1:a:0]anull%2").arg(++inputIndex).arg(label);
+        streams += label;
+    }
+
+    QStringList mixOptions(bool finalMix) {
+        if (audioCount == 0) return {};
+        const auto tail = finalMix ? QStringLiteral(",apad,alimiter=limit=0.95:level=0:latency=1[audio]")
+                                   : QStringLiteral("[audio]");
+        filters << streams + QStringLiteral("amix=inputs=%1:duration=longest:normalize=0").arg(audioCount) + tail;
+        return args + QStringList{"-filter_complex", filters.join(';'), "-map", "[audio]"};
+    }
+};
+
+QStringList ffmpegArguments() {
+    return {"-hide_banner", "-loglevel", "error", "-nostdin", "-y"};
+}
+
+QString encoderError(QProcess &process) {
+    return process.errorString() + QStringLiteral(" ") + QString::fromLocal8Bit(
+        process.readAllStandardError()).trimmed().right(900);
+}
+
+bool renderAudioMix(const QString &ffmpeg, AudioInputs &inputs, const QString &output,
+                    const std::atomic_bool &cancelled, QString &error) {
+    QProcess encoder;
+    encoder.start(ffmpeg, ffmpegArguments() + inputs.mixOptions(false)
+        + QStringList{"-c:a", "pcm_f32le", "-rf64", "auto", output});
+    while (encoder.state() != QProcess::NotRunning && !cancelled.load()) encoder.waitForFinished(50);
+    if (cancelled.load()) {
+        encoder.kill();
+        encoder.waitForFinished(1000);
+        return false;
+    }
+    if (encoder.error() != QProcess::FailedToStart && encoder.exitStatus() == QProcess::NormalExit
+        && encoder.exitCode() == 0 && QFileInfo(output).size() > 0) return true;
+    error = QStringLiteral("无法准备音频混音。") + encoderError(encoder);
+    return false;
+}
+
+QStringList prepareAudio(const QVector<Layer> &clips, const QTemporaryDir &directory,
+                         const QString &ffmpeg, const std::atomic_bool &cancelled, QString &error) {
+    AudioInputs audio;
+    audio.inputIndex = 0;
+    qsizetype index = 0;
+    for (const auto &clip : clips) {
+        if (cancelled.load()) return {};
+        if (hasVolumeEnvelope(clip) && !writeVolumeEnvelope(clip, volumeEnvelopePath(directory, index), cancelled)) {
+            error = QStringLiteral("无法生成音量曲线：") + clip.name;
+            return {};
+        }
+        if (!audio.append(clip, index++, directory)) {
+            error = QStringLiteral("导出素材不可用：") + clip.name;
+            return {};
+        }
+    }
+    const auto options = audio.mixOptions(true);
+    // Leave room for Windows quoting, the executable path, and video arguments.
+    qsizetype commandUnits = 0;
+    for (const auto &arg : options) commandUnits += 2 * arg.size() + 3;
+    if (commandUnits < 24000 && audio.audioCount <= 32) return options;
+
+    // Mix bounded batches into lossless floating-point stems. Apply the peak
+    // limiter only after summing all stems, so clip gain and overlap stay intact.
+    constexpr int batchSize = 12;
+    QStringList stems;
+    int serial = 0;
+    AudioInputs batch;
+    const auto saveBatch = [&]() -> QString {
+        const auto path = directory.filePath(QStringLiteral("audio-mix-%1.wav").arg(++serial));
+        if (!renderAudioMix(ffmpeg, batch, path, cancelled, error)) return {};
+        batch = AudioInputs{};
+        return path;
+    };
+    for (qsizetype i = 0; i < clips.size(); ++i) {
+        if (cancelled.load()) return {};
+        if (!batch.append(clips.at(i), i, directory)) {
+            error = QStringLiteral("导出素材不可用：") + clips.at(i).name;
+            return {};
+        }
+        if (batch.audioCount == batchSize) {
+            auto path = saveBatch();
+            if (path.isEmpty()) return {};
+            stems.append(path);
+        }
+    }
+    if (batch.audioCount) {
+        auto path = saveBatch();
+        if (path.isEmpty()) return {};
+        stems.append(path);
+    }
+    while (stems.size() > batchSize) {
+        QStringList reduced;
+        for (qsizetype first = 0; first < stems.size(); first += batchSize) {
+            if (cancelled.load()) return {};
+            const auto end = qMin(first + batchSize, stems.size());
+            for (auto i = first; i < end; ++i) batch.appendMixFile(stems.at(i));
+            const auto path = saveBatch();
+            if (path.isEmpty()) return {};
+            reduced.append(path);
+            for (auto i = first; i < end; ++i) QFile::remove(stems.at(i));
+        }
+        stems = std::move(reduced);
+    }
+    // Input 0 of the final process carries raw video from the canvas.
+    AudioInputs finalAudio;
+    finalAudio.inputIndex = 0;
+    for (const auto &stem : stems) finalAudio.appendMixFile(stem);
+    return finalAudio.mixOptions(true);
+}
+
 struct EncoderSetup {
     QString encoder;
     QString error;
+    QStringList audioOptions;
 };
 
 QStringList encodingOptions(const QString &encoder, const QSize &size, int fps, int quality) {
@@ -189,7 +348,7 @@ VideoExporter::VideoExporter(EditorController &editor) : m_editor(editor) {
     connect(&m_encoder, &QProcess::started, this, &VideoExporter::advance);
     connect(&m_encoder, &QIODevice::bytesWritten, this, [this] { advance(); });
     connect(&m_encoder, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-        if (m_busy && error == QProcess::FailedToStart) finish(false, QStringLiteral("无法启动 FFmpeg。"));
+        if (m_busy && error == QProcess::FailedToStart) finish(false, QStringLiteral("无法启动 FFmpeg。") + m_encoder.errorString());
     });
     connect(&m_encoder, &QProcess::finished, this, [this](int code, QProcess::ExitStatus exitStatus) {
         if (!m_busy) return;
@@ -308,19 +467,13 @@ bool VideoExporter::start(QQuickItem *canvas, const QUrl &file, int width, int h
         if (!setup.error.isEmpty()) fail(setup.error);
         else if (setup.encoder.isEmpty()) fail(mode == "gpu" ? QStringLiteral("当前设备无法使用硬件 H.264 编码。")
                                                   : QStringLiteral("当前 FFmpeg 无法初始化 H.264 编码。"));
-        else launchEncoder(setup.encoder);
+        else launchEncoder(setup.encoder, setup.audioOptions);
     });
     watcher->setFuture(QtConcurrent::run([ffmpeg, mode, size = m_size, fps, quality,
                                          clips, directory = m_temp, state = m_decodeState] {
-        EncoderSetup setup{chooseEncoder(ffmpeg, mode, size, fps, quality), {}};
+        EncoderSetup setup{chooseEncoder(ffmpeg, mode, size, fps, quality), {}, {}};
         if (setup.encoder.isEmpty()) return setup;
-        for (qsizetype index = 0; index < clips.size() && !state->cancelled.load(); ++index) {
-            const auto &clip = clips.at(index);
-            if (hasVolumeEnvelope(clip) && !writeVolumeEnvelope(clip, volumeEnvelopePath(*directory, index), state->cancelled)) {
-                setup.error = QStringLiteral("无法生成音量曲线：") + clip.name;
-                break;
-            }
-        }
+        setup.audioOptions = prepareAudio(clips, *directory, ffmpeg, state->cancelled, setup.error);
         return setup;
     }));
     emit stateChanged();
@@ -383,59 +536,13 @@ bool VideoExporter::startImages(QQuickItem *canvas, const QUrl &location, QSize 
     return true;
 }
 
-void VideoExporter::launchEncoder(const QString &encoder) {
+void VideoExporter::launchEncoder(const QString &encoder, const QStringList &audioOptions) {
     QStringList args{"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "rawvideo", "-pixel_format", "bgra",
         "-video_size", QStringLiteral("%1x%2").arg(m_size.width()).arg(m_size.height()),
         "-framerate", QString::number(m_fps), "-i", "pipe:0"};
-    QStringList filters;
-    QString streams;
-    int inputIndex = 0;
-    int audioCount = 0;
-    for (qsizetype index = 0; index < m_clips.size(); ++index) {
-        const auto &clip = m_clips.at(index);
-        const auto media = MediaSource::identify(clip.sourcePath);
-        if (media.path.isEmpty()) { fail(QStringLiteral("导出素材不可用：") + clip.name); return; }
-        if (!clip.mediaHasAudio) continue;
-        const int sourceStartMs = clip.startMs - clip.mediaOriginMs;
-        // Compressed audio needs decoder preroll. Apply the exact cut to the decoded samples.
-        const int prerollMs = qMin(sourceStartMs, 1000);
-        const int seekMs = sourceStartMs - prerollMs;
-        args << "-protocol_whitelist" << "file" << "-f" << media.demuxer;
-        if (seekMs > 0) args << "-ss" << seconds(seekMs);
-        args << "-t" << seconds(prerollMs + clip.endMs - clip.startMs) << "-i" << media.path;
-        const int audioInput = ++inputIndex;
-        const QString label = QStringLiteral("[a%1]").arg(++audioCount);
-        const QString delay = QStringLiteral("adelay=%1:all=1%2").arg(clip.startMs).arg(label);
-        // Keep the source-relative time so the resampler can fill a late audio start with silence.
-        const QString prepared = QStringLiteral("[%1:a:0]atrim=start=%2,asetpts=PTS-%2/TB,"
-            "aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo")
-            .arg(audioInput).arg(seconds(prerollMs));
-        if (hasVolumeEnvelope(clip)) {
-            args << "-protocol_whitelist" << "file" << "-f" << "f32le" << "-ar" << "1000" << "-ac" << "1"
-                 << "-i" << volumeEnvelopePath(*m_temp, index);
-            const QString audio = QStringLiteral("[clip%1]").arg(audioCount);
-            const QString gain = QStringLiteral("[gain%1]").arg(audioCount);
-            filters << prepared + audio;
-            // Interpolate between gain samples without overshoot or attenuating constant gain.
-            filters << QStringLiteral("[%1:a:0]aresample=48000:filter_size=2:phase_shift=0:linear_interp=1,"
-                "pan=stereo|c0=c0|c1=c0%2")
-                .arg(++inputIndex).arg(gain);
-            filters << audio + gain + QStringLiteral("amultiply,") + delay;
-        } else {
-            const double gain = clip.audioMuted ? 0 : PositionTrack::value(clip, VolumeTrack, clip.startMs).x() / 100;
-            const QString volume = gain == 1 ? QString() : QStringLiteral("volume=%1,").arg(gain, 0, 'g', 15);
-            filters << prepared + ',' + volume + delay;
-        }
-        streams += label;
-    }
+    if (!audioOptions.isEmpty())
+        args << audioOptions << "-c:a" << "aac" << "-b:a" << "192k";
     args << "-map" << "0:v:0";
-    if (audioCount) {
-        // Delayed clips contain leading silence. Mix at a fixed gain and limit
-        // peaks only, so splitting or delaying a clip cannot lower other clips.
-        filters << streams + QStringLiteral("amix=inputs=%1:duration=longest:normalize=0,"
-            "apad,alimiter=limit=0.95:level=0:latency=1[audio]").arg(audioCount);
-        args << "-filter_complex" << filters.join(';') << "-map" << "[audio]" << "-c:a" << "aac" << "-b:a" << "192k";
-    }
     args += encodingOptions(encoder, m_size, m_fps, m_quality);
     args << "-t" << seconds(m_durationMs) << "-movflags" << "+faststart" << m_temp->filePath("render.mp4");
     m_status = QStringLiteral("正在导出（%1）…").arg(encoder);
@@ -456,6 +563,7 @@ void VideoExporter::advance() {
         return;
     }
     m_pending = true;
+    m_captureRetries = 0;
     const bool still = m_outputFormat == OutputFormat::Png;
     const double time = still ? m_stillTimeMs : double(m_frame) * 1000 / m_fps;
     struct VideoSample { Layer clip; QSize size; };
@@ -516,14 +624,14 @@ void VideoExporter::grab() {
         emit stateChanged();
     }
     const auto result = m_canvas->grabToImage(logicalSize);
-    if (!result) { fail(QStringLiteral("无法捕获画布，请保持窗口可见。")); return; }
+    if (!result) { retryCapture(); return; }
     const int generation = m_generation;
     m_grab = result;
     connect(result.data(), &QQuickItemGrabResult::ready, this, [this, generation] {
         if (!m_busy || generation != m_generation || m_aborted) return;
         const auto ready = std::exchange(m_grab, {});
         QImage image = ready->image();
-        if (image.isNull()) { fail(QStringLiteral("无法生成画布帧。")); return; }
+        if (image.isNull()) { retryCapture(); return; }
         // A backend may enforce a minimum framebuffer size for very small exports.
         if (image.size() != m_captureSize)
             image = image.scaled(m_captureSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
@@ -550,9 +658,24 @@ void VideoExporter::grab() {
         }
         advanceFrame();
     });
-    QTimer::singleShot(10000, result.data(), [this, generation, frame = m_frame] {
-        if (m_busy && generation == m_generation && m_pending && frame == m_frame)
-            fail(QStringLiteral("画布帧捕获超时，请保持窗口可见。"));
+    const QWeakPointer<QQuickItemGrabResult> pending = result;
+    QTimer::singleShot(10000, this, [this, generation, pending] {
+        if (m_busy && generation == m_generation && m_grab && pending.toStrongRef() == m_grab) {
+            m_grab->disconnect(this);
+            m_grab.reset();
+            retryCapture();
+        }
+    });
+}
+
+void VideoExporter::retryCapture() {
+    if (++m_captureRetries > 2) {
+        fail(QStringLiteral("无法生成第 %1 帧。请保持窗口可见，或降低导出尺寸后重试。").arg(m_frame + 1));
+        return;
+    }
+    const int generation = m_generation;
+    QTimer::singleShot(50, this, [this, generation] {
+        if (m_busy && !m_aborted && generation == m_generation) grab();
     });
 }
 

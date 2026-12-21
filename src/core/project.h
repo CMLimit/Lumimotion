@@ -17,6 +17,7 @@ struct PositionKeyframe {
 };
 
 struct CameraEffects {
+    static constexpr double MaxBlur = 100;
     double focusDistance = 1663;
     double focusRange = 500;
     double blur = 0;
@@ -34,11 +35,12 @@ struct LayerEffect {
     std::optional<qint64> timeOriginMs;
 };
 
-// A static 2D placement applied after evaluating the layer's local animation.
+// An XY similarity transform with an independent depth offset.
 struct LayerPlacement {
     QPointF offset;
     double scale = 1;
     double angle = 0;
+    double depth = 0;
     QPointF map(QPointF point) const;
     LayerPlacement followedBy(const LayerPlacement &outer) const;
     LayerPlacement inverted() const;
@@ -64,6 +66,7 @@ struct Layer {
     QString groupId;
     QString parentId;
     LayerPlacement parentOffset;
+    bool inheritParentDepth = true;
     QString trackId;
     LayerPlacement placement;
     bool collapsed = false;
@@ -81,6 +84,13 @@ struct Layer {
     double opacity = 100;
     QString text = QStringLiteral("双击此处编辑文字");
     double fontSize = 72;
+    double textLayoutSize = 0;
+    bool autoTextBounds = false;
+    double textReferenceSize() const { return textLayoutSize > 0 ? textLayoutSize : fontSize; }
+    QString fontFamily;
+    double letterSpacing = 0;
+    double lineSpacing = 0;
+    static constexpr double MaxTextSpacing = 1000;
     double depth = 0;
     double fov = 60;
     bool perspective = true;
@@ -128,10 +138,10 @@ struct Layer {
     bool hasArtwork() const { return canBeParented() && type != QLatin1String("camera") && type != QLatin1String("null"); }
     bool hasEditableStroke() const {
         return type == QLatin1String("rectangle") || type == QLatin1String("ellipse")
-            || type == QLatin1String("polygon") || type == QLatin1String("path");
+            || type == QLatin1String("polygon") || type == QLatin1String("path") || type == QLatin1String("text");
     }
     bool hasEditableFill() const {
-        return type == QLatin1String("text") || (hasEditableStroke() && (type != QLatin1String("path") || pathClosed));
+        return hasEditableStroke() && (type != QLatin1String("path") || pathClosed);
     }
     static constexpr double MaxStrokeWidth = 10000;
     static constexpr double MaxMatteFeather = 96;
@@ -160,6 +170,8 @@ struct Project {
             && fps >= 1 && fps <= 120 && durationMs >= 1000 && durationMs <= MaxDurationMs;
     }
     QString registerAsset(const Layer &artwork, bool *created = nullptr);
+    static qsizetype keyframeCount(const Layer &layer);
+    qsizetype keyframeCount() const;
     void syncTrackNames();
     static void normalizeGroupHeaders(QVector<Layer> &rows);
     static void splitTracksByGroup(QVector<Layer> &rows);

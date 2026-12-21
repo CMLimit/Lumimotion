@@ -4,6 +4,8 @@
 
 class PositionTrack {
 public:
+    static double textScaleAt(const Layer &layer, double timeMs);
+    static QPointF artworkSizeAt(const Layer &layer, double timeMs);
     static QPointF evaluate(const Layer &layer, double timeMs);
     static QPointF evaluate(const QVector<PositionKeyframe> &keys, double timeMs, const QPointF &fallback);
     static QPointF value(const Layer &layer, const QString &property, double timeMs);

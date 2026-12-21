@@ -66,6 +66,8 @@ public:
     QAbstractItemModel *layerModel() { return &m_layerView; }
     QAbstractItemModel *timelineModel() { return &m_timelineView; }
     Q_INVOKABLE QVariantList timelineRows() const { return m_timelineView.rows(); }
+    Q_INVOKABLE QVariantMap groupSummary(const QString &id) const { return m_groupSummaries.value(id); }
+    Q_INVOKABLE int adjacentKeyframe(int frame, bool forward) const;
     QStringList selectedIds() const { return m_selectedIds; }
     quint64 projectRevision() const { return m_projectRevision; }
     QString defaultCameraId() const { return m_project.defaultCameraId; }
@@ -130,6 +132,8 @@ public:
     Q_INVOKABLE bool createTextAt(double x, double y);
     Q_INVOKABLE bool sampleDrawingColor(const QImage &image, double x, double y);
     Q_INVOKABLE bool setLayerText(const QString &id, const QString &text, double fontSize);
+    Q_INVOKABLE bool setLayerTextContent(const QString &id, const QString &text);
+    Q_INVOKABLE bool setLayerTypography(const QString &id, const QString &family, double letters, double lines);
     Q_INVOKABLE bool setLayerRotation(const QString &id, double rotation);
     Q_INVOKABLE bool setLayerMask(const QString &id, const QVariantList &canvasPoints);
     Q_INVOKABLE bool clearLayerMask(const QString &id);
@@ -179,7 +183,7 @@ public:
     Q_INVOKABLE bool addAssetToTrack(const QString &id, int frame, const QString &trackId);
     Q_INVOKABLE bool removeAsset(const QString &id);
     Q_INVOKABLE bool convertSvgToPath(const QString &id);
-    Q_INVOKABLE bool relinkImage(const QString &id, const QUrl &url);
+    Q_INVOKABLE bool relinkImage(const QString &id, const QUrl &url, bool fromLibrary = false);
     Q_INVOKABLE bool relinkMedia(const QString &id, const QUrl &url, bool fromLibrary);
     Q_INVOKABLE bool packageProject(const QUrl &parentFolder);
     Q_INVOKABLE bool setLayerTiming(const QString &id, int startMs, int endMs);
@@ -226,8 +230,6 @@ public:
     Q_INVOKABLE bool reorderSelectedTimelineRows(const QString &targetId, bool after);
     Q_INVOKABLE bool duplicateSelectedLayers();
     Q_INVOKABLE bool setGroupCollapsed(const QString &id, bool collapsed);
-    Q_INVOKABLE bool setGroupTransform(const QString &id, double x, double y, double scale, double angle);
-    Q_INVOKABLE QVariantMap groupGizmo(const QString &id) const;
     Q_INVOKABLE QVariantMap layerDeltaFromCanvas(const QString &id, double x, double y, double scale) const;
     Q_INVOKABLE void removeSelected();
     Q_INVOKABLE void toggleVisibility(const QString &id);
@@ -263,6 +265,11 @@ public:
     Q_INVOKABLE bool copyPropertyKey(const QString &id, const QString &property, int frame, double exactTime = -1);
     Q_INVOKABLE bool pastePropertyKey(const QString &id, const QString &property, int frame, double exactTime = -1);
     Q_INVOKABLE bool hasPropertyKey(const QString &id, const QString &property, int frame, double exactTime = -1) const;
+    Q_INVOKABLE QVariantMap propertyKeyValue(const QString &id, const QString &property, int frame, double exactTime) const;
+    Q_INVOKABLE bool setPropertyKeyValue(const QString &id, const QString &property, int frame, double exactTime,
+                                        const QPointF &value);
+    Q_INVOKABLE bool setPropertyKeyColor(const QString &id, const QString &property, int frame, double exactTime,
+                                        const QColor &color);
     Q_INVOKABLE QString propertyKeyEasing(const QString &id, const QString &property, int frame, double exactTime = -1) const;
     Q_INVOKABLE bool setPropertyKeyEasing(const QString &id, const QString &property, int frame, const QString &easing,
                                           double exactTime = -1);
@@ -294,6 +301,7 @@ signals:
     void drawingSettingsChanged();
     void assetsChanged();
     void projectChanged();
+    void editRejected(const QString &message);
     void frameSceneChanged();
     void selectionChanged();
     void autoSaveFailed();
@@ -328,7 +336,10 @@ private:
     bool isCompatibleTrack(const Layer &clip, TrackRange target) const;
     bool setClipGroups(const QVector<int> &indices, const QString &groupId);
     bool canUseTrackTime(TrackRange target, const QString &ignore, int startMs, int endMs) const;
-    static void shiftClipInTime(Layer &layer, int startMs);
+    void shiftClipInTime(Layer &layer, int startMs) const;
+    int movedClipEnd(const Layer &layer, int startMs) const;
+    bool canAddKeyframes(qsizetype count);
+    bool rejectAnimatedGroupChange(const QString &groupId);
     void indexAppendedTrack(int layerIndex);
     void reindexLayers();
     LayerPlacement placementFor(const Layer &layer, double timeMs) const;
@@ -390,6 +401,10 @@ private:
     QHash<QString, int> m_layerIndices;
     QHash<QString, TrackRange> m_trackRanges;
     QHash<QString, int> m_timelineRows;
+    QHash<QString, QVariantMap> m_groupSummaries;
+    mutable QVector<int> m_navigationKeyframes;
+    mutable QStringList m_navigationSelection;
+    mutable quint64 m_navigationRevision = 0;
     QVector<int> m_cameraIndices;
     struct EditState { Project project; QStringList selection; QString active; QString anchor; };
     QVector<EditState> m_undo;

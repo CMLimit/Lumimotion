@@ -13,15 +13,15 @@ QPointF LayerPlacement::map(QPointF point) const {
 }
 
 LayerPlacement LayerPlacement::followedBy(const LayerPlacement &outer) const {
-    return {outer.map(offset), scale * outer.scale, std::remainder(angle + outer.angle, 360.)};
+    return {outer.map(offset), scale * outer.scale, std::remainder(angle + outer.angle, 360.), depth + outer.depth};
 }
 
 LayerPlacement LayerPlacement::inverted() const {
-    return {Projection::rotate(-offset / scale, -angle), 1 / scale, -angle};
+    return {Projection::rotate(-offset / scale, -angle), 1 / scale, -angle, -depth};
 }
 
 bool LayerPlacement::valid() const {
-    return std::isfinite(offset.x()) && std::isfinite(offset.y()) && std::isfinite(angle)
+    return std::isfinite(offset.x()) && std::isfinite(offset.y()) && std::isfinite(angle) && std::isfinite(depth)
         && std::isfinite(scale) && scale > 0;
 }
 
@@ -99,6 +99,18 @@ double AudioFades::gain(double sourceTimeMs) const {
     return rampIn * rampOut;
 }
 
+qsizetype Project::keyframeCount(const Layer &layer) {
+    qsizetype count = layer.positionKeys.size();
+    for (const auto &track : layer.animation) count += track.size();
+    return count;
+}
+
+qsizetype Project::keyframeCount() const {
+    qsizetype count = 0;
+    for (const auto &layer : layers) count += keyframeCount(layer);
+    return count;
+}
+
 QString Project::registerAsset(const Layer &artwork, bool *created) {
     if (created) *created = false;
     if (artwork.type == QLatin1String("camera") || artwork.type == QLatin1String("group") || artwork.type == QLatin1String("null"))
@@ -117,6 +129,7 @@ QString Project::registerAsset(const Layer &artwork, bool *created) {
     asset.groupId.clear();
     asset.parentId.clear();
     asset.parentOffset = {};
+    asset.inheritParentDepth = true;
     asset.matteId.clear();
     asset.matteInverted = false;
     asset.matteFeather = 0;

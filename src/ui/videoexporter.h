@@ -54,9 +54,10 @@ private:
     void publishImages();
     void advanceFrame();
     bool reject(const QString &message);
-    void launchEncoder(const QString &encoder);
+    void launchEncoder(const QString &encoder, const QStringList &audioOptions);
     void advance();
     void grab();
+    void retryCapture();
     void fail(const QString &message);
     void finish(bool success, const QString &status);
 
@@ -73,6 +74,7 @@ private:
     QString m_ffmpeg, m_output, m_status;
     int m_fps = 30, m_quality = 1, m_frame = 0, m_total = 0;
     int m_visualRevision = 0, m_generation = 0;
+    int m_captureRetries = 0;
     quint64 m_projectRevision = 0;
     bool m_busy = false, m_pending = false, m_eof = false, m_aborted = false;
     int m_durationMs = 0;

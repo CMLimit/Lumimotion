@@ -36,6 +36,41 @@ Rectangle {
     readonly property bool hasCanvasSelection: selectionOverlay.selection !== null
     property string pathEditingId: ""
     property int selectedPoint: 0
+    property string textEditId: ""
+    function finishTextEdit() { canvasTextEditor?.item?.commit() }
+    function editTextAt(x, y) {
+        if (controller.playing) controller.togglePlayback()
+        finishTextEdit()
+        const point = Qt.point(x, y)
+        for (let i = artworkItems.count - 1; i >= 0; --i) {
+            const shape = artworkItems.itemAt(i)
+            if (!shape || !shape.visible || shape.modelData.type !== "text") continue
+            const local = shape.mapFromItem(canvas, x, y), bounds = shape.editBounds
+            if (local.x < bounds.x || local.y < bounds.y
+                || local.x > bounds.x + bounds.width || local.y > bounds.y + bounds.height) continue
+            controller.selectLayer(shape.modelData.id)
+            if (!shape.modelData.locked) startTextEdit(shape, point, false)
+            return
+        }
+        const world = controller.worldFromCanvas(x / canvas.scaleFactor, y / canvas.scaleFactor)
+        if (world.x === undefined || !controller.createTextAt(world.x, world.y)) return
+        const id = controller.selectedId
+        Qt.callLater(() => {
+            if (panel.activeTool !== "text" || panel.controller.selectedId !== id) return
+            const shape = compositor.itemForLayer(id)
+            if (shape) panel.startTextEdit(shape, point, true)
+        })
+    }
+    function startTextEdit(shape, point, created) {
+        canvasTextEditor.targetShape = shape
+        textEditId = shape.modelData.id
+        if (canvasTextEditor.item) canvasTextEditor.item.start(shape.modelData.text, point, created)
+        else closeTextEdit()
+    }
+    function closeTextEdit() {
+        textEditId = ""
+        canvasTextEditor.targetShape = null
+    }
     function runLayerAction(id, action) {
         controller.selectLayer(id)
         if (action === "mask") applySelectionMask(id)
@@ -68,7 +103,10 @@ Rectangle {
         const revision = controller.projectRevision
         return controller.activeCameraAtFrame(controller.currentFrame)
     }
-    onActiveToolChanged: if (activeTool !== "move") pathEditingId = ""
+    onActiveToolChanged: {
+        if (activeTool !== "move") pathEditingId = ""
+        if (activeTool !== "text") finishTextEdit()
+    }
     readonly property var selectedLayer: controller.selectedLayerData ?? null
     Layout.fillWidth: true; Layout.fillHeight: true; color: panel.theme.stage
     ColumnLayout {
@@ -134,6 +172,7 @@ Rectangle {
         }
         CanvasViewport {
             id: previewArea
+            theme: panel.theme
             projectSize: Qt.size(panel.controller.projectWidth, panel.controller.projectHeight)
             exporting: panel.exporting
             captureScale: canvas.scaleFactor
@@ -252,6 +291,12 @@ Rectangle {
                             return Qt.rect(left, top, right - left, bottom - top)
                         }
                         readonly property rect paintRect: {
+                            if (modelData.type === "text") {
+                                const bounds = textArtwork.inkRect
+                                const scale = textSceneScale
+                                return Qt.rect(bounds.x * scale, bounds.y * scale,
+                                               bounds.width * scale, bounds.height * scale)
+                            }
                             if (modelData.type === "bitmap") {
                                 const b = bitmapBounds, f = bitmapDraft ? floatingBounds : b
                                 const left = Math.floor(Math.min(0, b.x, f.x) * width)
@@ -279,10 +324,24 @@ Rectangle {
                         property real previewDeltaX: 0
                         property real previewDeltaY: 0
                         property real previewRotation: NaN
+                        property real previewFontSize: 0
+                        readonly property real displayedFontSize: projection.fontSize ?? modelData.fontSize
+                        readonly property real fontRatio: modelData.type === "text" ? displayedFontSize / modelData.textLayoutSize : 1
+                        readonly property real previewFontRatio: previewFontSize > 0 ? previewFontSize / displayedFontSize : 1
+                        readonly property real referenceWidth: (projection.width ?? modelData.width) / fontRatio
+                        readonly property real textSceneScale: canvas.scaleFactor * depthScale * fontRatio * previewFontRatio
+                        readonly property font layoutFont: Qt.font({ family: modelData.fontFamily || FontCatalog.defaultFamily,
+                            pixelSize: Math.max(1, Math.round(modelData.textLayoutSize)), letterSpacing: modelData.letterSpacing })
                         readonly property real animatedRotation: (projection.rotation ?? modelData.rotation) + cameraRoll
-                        readonly property real worldWidth: previewWidth > 0 ? previewWidth : projection.width ?? modelData.width
-                        readonly property real worldHeight: previewHeight > 0 ? previewHeight : projection.height ?? modelData.height
-                        function resetTransformPreview() { previewWidth = 0; previewHeight = 0; previewDeltaX = 0; previewDeltaY = 0; previewRotation = NaN }
+                        readonly property real worldWidth: previewWidth > 0 ? previewWidth : (projection.width ?? modelData.width) * previewFontRatio
+                        readonly property real worldHeight: previewHeight > 0 ? previewHeight : (projection.height ?? modelData.height) * previewFontRatio
+                        readonly property rect editBounds: modelData.type === "text" && !modelData.autoTextBounds && textArtwork.width > 0
+                            ? Qt.rect(textArtwork.x, textArtwork.y, textArtwork.width * textSceneScale, textArtwork.height * textSceneScale)
+                            : Qt.rect(0, 0, width, height)
+                        function resetTransformPreview() {
+                            previewWidth = 0; previewHeight = 0; previewDeltaX = 0; previewDeltaY = 0
+                            previewRotation = NaN; previewFontSize = 0
+                        }
                         property var previewPoints: null
                         readonly property point localPosition: Qt.point(projection.localX ?? modelData.x, projection.localY ?? modelData.y)
                         property var projection: {
@@ -346,7 +405,7 @@ Rectangle {
                         accelerated: panel.shaderMaskSupported
                         exporting: panel.exporting
                         renderable: !shape.retired && shape.projection.visible === true
-                        blurRadius: Math.min(32, (shape.projection.blur ?? 0) * canvas.scaleFactor)
+                        blurRadius: Math.min(100, (shape.projection.blur ?? 0) * canvas.scaleFactor)
                         fogAmount: shape.projection.fog ?? 0
                         fogColor: shape.projection.fogColor ?? "white"
                         maskSource: maskTexture
@@ -363,17 +422,19 @@ Rectangle {
                             visible: artwork.shaderMask && !panel.shaderMaskSupported && !panel.exporting
                             text: "当前软件渲染不支持蒙版预览"; color: "#d48d61"; font.pixelSize: 11
                         }
-                        Shape {
+                        Loader {
                             anchors.fill: parent
-                            visible: shape.modelData.type === "ellipse"
-                            ShapePath {
-                                fillColor: shape.fillColor
-                                strokeColor: shape.strokeColor
-                                strokeWidth: shape.strokeWidth > 0 ? shape.strokeWidth * canvas.scaleFactor * shape.depthScale : -1
-                                PathAngleArc {
-                                    centerX: shape.width / 2; centerY: shape.height / 2
-                                    radiusX: shape.width / 2; radiusY: shape.height / 2
-                                    startAngle: 0; sweepAngle: 360; moveToStart: true
+                            active: shape.modelData.type === "ellipse"
+                            sourceComponent: Shape {
+                                ShapePath {
+                                    fillColor: shape.fillColor
+                                    strokeColor: shape.strokeColor
+                                    strokeWidth: shape.strokeWidth > 0 ? shape.strokeWidth * canvas.scaleFactor * shape.depthScale : -1
+                                    PathAngleArc {
+                                        centerX: shape.width / 2; centerY: shape.height / 2
+                                        radiusX: shape.width / 2; radiusY: shape.height / 2
+                                        startAngle: 0; sweepAngle: 360; moveToStart: true
+                                    }
                                 }
                             }
                         }
@@ -441,11 +502,21 @@ Rectangle {
                                 }
                             }
                         }
-                        Text {
-                            anchors.fill: parent; visible: shape.modelData.type === "text"
+                        TextArtwork {
+                            id: textArtwork
+                            readonly property real sceneScale: shape.textSceneScale
+                            visible: shape.modelData.type === "text" && (panel.exporting || panel.textEditId !== shape.modelData.id)
                             objectName: "canvasArtworkText"
-                            textFormat: Text.PlainText; text: shape.modelData.text; color: shape.fillColor; wrapMode: Text.Wrap
-                            font.pixelSize: Math.max(1, shape.modelData.fontSize * canvas.scaleFactor * shape.depthScale)
+                            x: inkRect.x * sceneScale; y: inkRect.y * sceneScale
+                            width: inkRect.width; height: inkRect.height
+                            transform: Scale { xScale: textArtwork.sceneScale; yScale: xScale }
+                            textureSize: Qt.size(Math.min(4096, Math.ceil(width)), Math.min(4096, Math.ceil(height)))
+                            text: shape.modelData.type === "text" ? shape.modelData.text : ""
+                            wrapWidth: shape.modelData.autoTextBounds ? 0 : shape.referenceWidth
+                            font: shape.layoutFont
+                            lineSpacing: shape.modelData.lineSpacing
+                            fill: shape.fillColor; stroke: shape.strokeColor
+                            strokeWidth: shape.strokeWidth
                         }
                         Text {
                             anchors.centerIn: parent; visible: !panel.exporting && shape.modelData.missing
@@ -488,7 +559,9 @@ Rectangle {
                         }
                         }
                         Rectangle {
-                            anchors.fill: parent; z: 2; color: "transparent"; border.color: panel.theme.accent; border.width: 1
+                            x: shape.editBounds.x; y: shape.editBounds.y
+                            width: shape.editBounds.width; height: shape.editBounds.height
+                            z: 2; color: "transparent"; border.color: panel.theme.accent; border.width: 1
                             visible: !panel.exporting && shape.modelData.id === panel.controller.selectedId && panel.activeTool === "move"
                         }
                         TransformHandles {
@@ -497,7 +570,9 @@ Rectangle {
                             visible: !panel.exporting && shape.modelData.id === panel.controller.selectedId && panel.activeTool === "move" && panel.pathEditingId !== shape.modelData.id && !shape.modelData.locked
                         }
                         MouseArea {
-                            anchors.fill: parent; cursorShape: shape.modelData.locked ? Qt.ArrowCursor : Qt.SizeAllCursor
+                            x: shape.editBounds.x; y: shape.editBounds.y
+                            width: shape.editBounds.width; height: shape.editBounds.height
+                            cursorShape: shape.modelData.locked ? Qt.ArrowCursor : Qt.SizeAllCursor
                             property point startPoint
                             property point layerStart
                             onPressed: function(mouse) {
@@ -526,7 +601,9 @@ Rectangle {
                             onCanceled: { shape.dragX = 0; shape.dragY = 0 }
                         }
                         MouseArea {
-                            anchors.fill: parent; acceptedButtons: Qt.RightButton
+                            x: shape.editBounds.x; y: shape.editBounds.y
+                            width: shape.editBounds.width; height: shape.editBounds.height
+                            acceptedButtons: Qt.RightButton
                             enabled: !panel.exporting && panel.activeTool === "move"
                             onClicked: mouse => panel.layerContextRequested(shape.modelData.id, mapToItem(Overlay.overlay, mouse.x, mouse.y))
                         }
@@ -672,14 +749,25 @@ Rectangle {
                     viewZoom: previewArea.zoom
                     anchors.fill: parent; opacity: panel.exporting ? 0 : 1; controller: panel.controller; tool: panel.activeTool; canvasScale: canvas.scaleFactor
                     onSampleRequested: (x, y) => panel.controller.drawingColor = CanvasColorSampler.colorAt(canvas, Qt.point(x * canvas.width, y * canvas.height))
+                    onTextRequested: (x, y) => panel.editTextAt(x, y)
                 }
-                GroupTransformOverlay {
-                    viewZoom: previewArea.zoom
-                    controller: panel.controller
-                    group: panel.selectedLayer && panel.selectedLayer.type === "group" ? panel.selectedLayer : null
-                    canvasItem: canvas
-                    visible: !!group && !panel.exporting && panel.activeTool === "move"
-                    onContextRequested: position => panel.layerContextRequested(group.id, position)
+                Loader {
+                    id: canvasTextEditor
+                    z: 110
+                    property Item targetShape: null
+                    active: panel.textEditId.length > 0 && targetShape !== null
+                    visible: active && !panel.exporting
+                    sourceComponent: CanvasTextEditor {
+                        shape: canvasTextEditor.targetShape
+                        theme: panel.theme
+                        maximumLength: panel.controller.maximumLayerTextLength
+                        onCanceled: panel.closeTextEdit()
+                        onCommitted: text => {
+                            const id = panel.textEditId
+                            panel.closeTextEdit()
+                            panel.controller.setLayerTextContent(id, text)
+                        }
+                    }
                 }
                 Rectangle {
                     id: nullControl
@@ -780,6 +868,7 @@ Rectangle {
     Connections {
         target: panel.controller
         function onProjectReplaced() {
+            panel.closeTextEdit()
             previewArea.fit()
             selectionOverlay.clearSelection()
             panel.pathEditingId = ""

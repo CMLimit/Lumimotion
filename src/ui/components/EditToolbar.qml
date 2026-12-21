@@ -19,6 +19,16 @@ Rectangle {
         const layers = controller.layers
         return controller.hasPositionKeyframe(controller.selectedId, controller.currentFrame)
     }
+    readonly property point keyframeTargets: {
+        const revision = controller.projectRevision, selection = controller.selectedIds
+        const frame = controller.currentFrame
+        return Qt.point(controller.adjacentKeyframe(frame, false), controller.adjacentKeyframe(frame, true))
+    }
+    function jumpToKeyframe(frame) {
+        if (frame < 0) return
+        if (controller.playing) controller.togglePlayback()
+        controller.seekFrame(frame)
+    }
     function timecode(frame) {
         const fps = panel.controller.fps
         const minutes = Math.floor(frame / fps / 60)
@@ -64,6 +74,21 @@ Rectangle {
             ToolTip.visible: hovered; ToolTip.text: "添加或删除位置关键帧（Alt+Shift+P）"
         }
         Item { Layout.fillWidth: true }
+        ActionButton {
+            objectName: "previousKeyframeButton"; theme: panel.theme; text: "◀◆"; font.pixelSize: 16
+            Accessible.name: "上一关键帧"
+            enabled: panel.keyframeTargets.x >= 0
+            onClicked: panel.jumpToKeyframe(panel.keyframeTargets.x)
+            ToolTip.visible: hovered; ToolTip.text: Accessible.name
+        }
+        ActionButton {
+            objectName: "nextKeyframeButton"; theme: panel.theme; text: "◆▶"; font.pixelSize: 16
+            Accessible.name: "下一关键帧"
+            enabled: panel.keyframeTargets.y >= 0
+            onClicked: panel.jumpToKeyframe(panel.keyframeTargets.y)
+            ToolTip.visible: hovered; ToolTip.text: Accessible.name
+        }
+        Rectangle { width: 1; height: 20; color: panel.theme.stroke; Layout.leftMargin: 4; Layout.rightMargin: 4 }
         ActionButton { objectName: "previousFrameButton"; theme: panel.theme; text: "│◀"; font.pixelSize: 18; onClicked: panel.controller.seekFrame(panel.controller.currentFrame - 1); ToolTip.visible: hovered; ToolTip.text: "上一帧" }
         ActionButton {
             objectName: "playButton"

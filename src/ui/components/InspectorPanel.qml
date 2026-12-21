@@ -33,12 +33,19 @@ Rectangle {
         }
     }
     readonly property bool groupSelected: !!selectedLayer && selectedLayer.type === "group"
+    readonly property var groupSummary: {
+        const revision = controller.projectRevision
+        return groupSelected ? controller.groupSummary(selectedLayer.id) : ({})
+    }
     readonly property bool nullSelected: selectedLayer?.type === "null"
     readonly property point displayedPosition: {
         const revision = controller.projectRevision
         return displayPoint(selectedLayer ? controller.positionAtFrame(selectedLayer.id, controller.currentFrame) : null)
     }
     readonly property point displayedSize: displayPoint(selectedLayer ? controller.propertyAtFrame(selectedLayer.id, "scale", controller.currentFrame) : null)
+    readonly property real textScale: selectedLayer?.type === "text" ? animatedValue("fontSize", 72) / selectedLayer.textLayoutSize : 1
+    readonly property bool showSizeFields: selectedLayer?.type === "text"
+        ? !!selectedLayer.propertyKeys.scale?.length : !!selectedLayer && !groupSelected && !nullSelected && selectedLayer.type !== "camera"
     function displayPoint(value) { return Qt.point(value?.x ?? 0, value?.y ?? 0) }
     function animatedValue(property, fallback) {
         const revision = controller.projectRevision
@@ -214,7 +221,7 @@ Rectangle {
             }
         }
         Rectangle { Layout.fillWidth: true; height: 1; color: panel.theme.stroke }
-        RowLayout { Layout.fillWidth: true; Text { text: "画布"; color: panel.theme.muted } Item { Layout.fillWidth: true } Text { text: panel.controller.projectWidth + " × " + panel.controller.projectHeight; color: panel.theme.foreground } }
+        RowLayout { visible: !panel.groupSelected; Layout.fillWidth: true; Text { text: "画布"; color: panel.theme.muted } Item { Layout.fillWidth: true } Text { text: panel.controller.projectWidth + " × " + panel.controller.projectHeight; color: panel.theme.foreground } }
         Text {
             Layout.fillWidth: true
             Layout.topMargin: 10
@@ -256,7 +263,7 @@ Rectangle {
             function commitValue() {
                 const layer = panel.selectedLayer
                 if (layer && layer.id === editingId && layer.type === "text")
-                    panel.controller.setLayerText(editingId, text, layer.fontSize)
+                    panel.controller.setLayerTextContent(editingId, text)
             }
             onActiveFocusChanged: {
                 if (activeFocus) { acceptedText = text; editingId = targetId }
@@ -272,25 +279,62 @@ Rectangle {
             text: "文字超出单个图层的长度限制，本次输入未添加。请缩短文字或分到其他图层。"
             Layout.fillWidth: true; wrapMode: Text.Wrap; color: panel.theme.danger
         }
-        PropertyField { theme: panel.theme; controller: panel.controller; targetId: panel.selectedLayer ? panel.selectedLayer.id : ""; label: "字号"; fieldObjectName: "fontSize"; minimum: 1; maximum: 10000; visible: !!panel.selectedLayer && panel.selectedLayer.type === "text"; value: panel.selectedLayer ? panel.selectedLayer.fontSize : 72; onEdited: value => { if (panel.selectedLayer) panel.controller.setLayerText(panel.selectedLayer.id, panel.selectedLayer.text, value) } }
+        AnimatedField {
+            trackName: "fontSize"; label: "字号"; fieldObjectName: "fontSize"
+            minimum: 1; maximum: 10000; visible: panel.selectedLayer?.type === "text"
+            value: panel.animatedValue("fontSize", 72)
+            onEdited: value => { if (panel.selectedLayer) panel.controller.editAnimatedProperty(panel.selectedLayer.id, "fontSize", value) }
+        }
+        RowLayout {
+            visible: panel.selectedLayer?.type === "text"
+            Layout.fillWidth: true
+            Text { text: "字体"; color: panel.theme.muted }
+            FontPicker {
+                theme: panel.theme
+                targetId: panel.selectedLayer?.id ?? ""
+                family: panel.selectedLayer?.fontFamily ?? ""
+                layerText: panel.selectedLayer?.text ?? ""
+                Layout.fillWidth: true; Layout.minimumWidth: 0
+                onFamilyChosen: family => {
+                    const layer = panel.selectedLayer
+                    if (layer && layer.id === targetId)
+                        panel.controller.setLayerTypography(layer.id, family, layer.letterSpacing, layer.lineSpacing)
+                }
+            }
+        }
+        PropertyField {
+            theme: panel.theme; controller: panel.controller; label: "字距"; fieldObjectName: "letterSpacing"
+            targetId: panel.selectedLayer?.id ?? ""; visible: panel.selectedLayer?.type === "text"
+            minimum: -1000; maximum: 1000; value: panel.selectedLayer?.letterSpacing ?? 0
+            onEdited: value => {
+                const layer = panel.selectedLayer
+                panel.controller.setLayerTypography(layer.id, layer.fontFamily, value, layer.lineSpacing)
+            }
+        }
+        PropertyField {
+            theme: panel.theme; controller: panel.controller; label: "附加行距"; fieldObjectName: "lineSpacing"
+            targetId: panel.selectedLayer?.id ?? ""; visible: panel.selectedLayer?.type === "text"
+            minimum: -1000; maximum: 1000; value: panel.selectedLayer?.lineSpacing ?? 0
+            onEdited: value => {
+                const layer = panel.selectedLayer
+                panel.controller.setLayerTypography(layer.id, layer.fontFamily, layer.letterSpacing, value)
+            }
+        }
         Repeater {
-            model: panel.groupSelected ? [["位置 X", "groupX", "position"], ["位置 Y", "groupY", "position"],
-                ["等比缩放 %", "groupScale", "uniformScale"], ["旋转（°）", "groupAngle", "rotation"]] : []
-            AnimatedField {
+            model: panel.groupSelected ? [
+                ["groupTrackCount", "图层数", String(panel.groupSummary.tracks ?? 0)],
+                ["groupClipCount", "片段数", String(panel.groupSummary.clips ?? 0)],
+                ["groupCoveredDuration", "出现时长", Number(((panel.groupSummary.coveredMs ?? 0) / 1000).toFixed(3)) + " 秒"]
+            ] : []
+            RowLayout {
                 required property var modelData
-                readonly property string field: modelData[1]
-                trackName: modelData[2]
-                trackLabel: trackName === "position" ? "位置（X、Y）" : label
-                fieldObjectName: field; label: modelData[0]
-                minimum: field === "groupScale" ? 0.1 : -1000000
-                maximum: field === "groupScale" ? 100000 : 1000000
-                value: field === "groupX" ? panel.displayedPosition.x : field === "groupY" ? panel.displayedPosition.y
-                    : panel.animatedValue(trackName, 0) * (field === "groupScale" ? 100 : 1)
-                onEdited: value => {
-                    const group = panel.selectedLayer
-                    if (!panel.groupSelected) return
-                    if (trackName === "position") panel.updateValue(field === "groupX" ? "x" : "y", value)
-                    else panel.controller.editAnimatedProperty(group.id, trackName, field === "groupScale" ? value / 100 : value, 0)
+                Layout.fillWidth: true; Layout.preferredHeight: 30
+                Text { text: parent.modelData[1]; color: panel.theme.muted; Layout.fillWidth: true }
+                Text {
+                    objectName: parent.modelData[0]
+                    text: parent.modelData[2]
+                    color: panel.theme.foreground
+                    font.family: panel.theme.displayFont
                 }
             }
         }
@@ -332,10 +376,10 @@ Rectangle {
         }
         AnimatedField { trackName: "rotation"; label: "旋转（°）"; fieldObjectName: "rotation"; visible: !panel.groupSelected && !!panel.selectedLayer; value: panel.animatedValue("rotation", 0); onEdited: value => { if (panel.selectedLayer) panel.controller.setLayerRotation(panel.selectedLayer.id, value) } }
         AnimatedField { trackName: "opacity"; trackLabel: "不透明度"; label: "不透明度 %"; fieldObjectName: "opacity"; minimum: 0; maximum: 100; visible: !panel.groupSelected && !!panel.selectedLayer && !panel.nullSelected && panel.selectedLayer.type !== "camera"; value: panel.animatedValue("opacity", 100); onEdited: value => { if (panel.selectedLayer) panel.controller.editAnimatedProperty(panel.selectedLayer.id, "opacity", value, 0) } }
-        AnimatedField { trackName: "scale"; trackLabel: "缩放（宽高）"; label: "宽度"; fieldObjectName: "geometryWidth"; minimum: 0.1; maximum: 1000000; visible: !panel.groupSelected && !!panel.selectedLayer && !panel.nullSelected && panel.selectedLayer.type !== "camera"; value: panel.displayedSize.x; onEdited: value => panel.updateValue("width", value) }
-        AnimatedField { trackName: "scale"; trackLabel: "缩放（宽高）"; label: "高度"; fieldObjectName: "geometryHeight"; minimum: 0.1; maximum: 1000000; visible: !panel.groupSelected && !!panel.selectedLayer && !panel.nullSelected && panel.selectedLayer.type !== "camera"; value: panel.displayedSize.y; onEdited: value => panel.updateValue("height", value) }
-        PropertyField { theme: panel.theme; controller: panel.controller; targetId: panel.selectedLayer ? panel.selectedLayer.id : ""; label: "锚点 X"; fieldObjectName: "anchorX"; visible: !panel.groupSelected && !!panel.selectedLayer && !panel.nullSelected && panel.selectedLayer.type !== "camera"; value: panel.selectedLayer ? panel.selectedLayer.anchorRelativeX * panel.displayedSize.x : 0; onEdited: value => { if (panel.selectedLayer) panel.controller.setLayerAnchor(panel.selectedLayer.id, value, panel.selectedLayer.anchorRelativeY * panel.displayedSize.y) } }
-        PropertyField { theme: panel.theme; controller: panel.controller; targetId: panel.selectedLayer ? panel.selectedLayer.id : ""; label: "锚点 Y"; fieldObjectName: "anchorY"; visible: !panel.groupSelected && !!panel.selectedLayer && !panel.nullSelected && panel.selectedLayer.type !== "camera"; value: panel.selectedLayer ? panel.selectedLayer.anchorRelativeY * panel.displayedSize.y : 0; onEdited: value => { if (panel.selectedLayer) panel.controller.setLayerAnchor(panel.selectedLayer.id, panel.selectedLayer.anchorRelativeX * panel.displayedSize.x, value) } }
+        AnimatedField { trackName: "scale"; trackLabel: "缩放（宽高）"; label: "宽度"; fieldObjectName: "geometryWidth"; minimum: 0.1; maximum: 1000000; visible: panel.showSizeFields; value: panel.displayedSize.x; onEdited: value => panel.updateValue("width", value) }
+        AnimatedField { trackName: "scale"; trackLabel: "缩放（宽高）"; label: "高度"; fieldObjectName: "geometryHeight"; minimum: 0.1; maximum: 1000000; visible: panel.showSizeFields; value: panel.displayedSize.y; onEdited: value => panel.updateValue("height", value) }
+        PropertyField { theme: panel.theme; controller: panel.controller; targetId: panel.selectedLayer ? panel.selectedLayer.id : ""; label: "锚点 X"; fieldObjectName: "anchorX"; visible: !panel.groupSelected && !!panel.selectedLayer && !panel.nullSelected && panel.selectedLayer.type !== "camera"; value: panel.selectedLayer ? panel.selectedLayer.anchorRelativeX * panel.displayedSize.x * panel.textScale : 0; onEdited: value => { if (panel.selectedLayer) panel.controller.setLayerAnchor(panel.selectedLayer.id, value, panel.selectedLayer.anchorRelativeY * panel.displayedSize.y * panel.textScale) } }
+        PropertyField { theme: panel.theme; controller: panel.controller; targetId: panel.selectedLayer ? panel.selectedLayer.id : ""; label: "锚点 Y"; fieldObjectName: "anchorY"; visible: !panel.groupSelected && !!panel.selectedLayer && !panel.nullSelected && panel.selectedLayer.type !== "camera"; value: panel.selectedLayer ? panel.selectedLayer.anchorRelativeY * panel.displayedSize.y * panel.textScale : 0; onEdited: value => { if (panel.selectedLayer) panel.controller.setLayerAnchor(panel.selectedLayer.id, panel.selectedLayer.anchorRelativeX * panel.displayedSize.x * panel.textScale, value) } }
         PropertyField { theme: panel.theme; controller: panel.controller; targetId: panel.selectedLayer ? panel.selectedLayer.id : ""; label: "边数"; fieldObjectName: "polygonSides"; minimum: 3; maximum: 64; visible: !panel.groupSelected && !!panel.selectedLayer && panel.selectedLayer.type === "polygon"; value: panel.selectedLayer ? panel.selectedLayer.polygonSides : 5; onEdited: value => { if (panel.selectedLayer) panel.controller.setPolygonSides(panel.selectedLayer.id, Math.round(value)) } }
         AnimatedField { trackName: "fov"; label: "视场角"; fieldObjectName: "cameraFov"; minimum: 1; maximum: 179; visible: panel.selectedLayer && panel.selectedLayer.type === "camera"; value: panel.animatedValue("fov", 60); onEdited: value => { if (panel.selectedLayer) panel.controller.setCameraFov(panel.selectedLayer.id, value) } }
         RowLayout {
@@ -355,7 +399,7 @@ Rectangle {
         }
         Repeater {
             model: panel.selectedLayer && panel.selectedLayer.type === "camera" ? [
-                ["focusDistance", "对焦距离", 0, 1000000], ["focusRange", "清晰范围", 0, 1000000], ["blur", "失焦模糊", 0, 48],
+                ["focusDistance", "对焦距离", 0, 1000000], ["focusRange", "清晰范围", 0, 1000000], ["blur", "失焦模糊", 0, 100],
                 ["fogStart", "雾起始距离", 0, 1000000], ["fogRange", "雾过渡范围", 1, 1000000], ["fog", "雾强度 %", 0, 100]
             ] : []
             AnimatedField {

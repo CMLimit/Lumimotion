@@ -268,6 +268,16 @@ Rectangle {
                             }
                         }
                         StyledMenuItem {
+                            theme: panel.theme
+                            shown: row.modelData.missing && ["image", "svg"].includes(row.modelData.type)
+                            text: "重新关联图片…"
+                            onTriggered: {
+                                relinkImageDialog.assetId = row.modelData.id
+                                relinkImageDialog.vectorImage = row.modelData.type === "svg"
+                                relinkImageDialog.open()
+                            }
+                        }
+                        StyledMenuItem {
                             objectName: "removeLibraryAsset_" + row.index
                             theme: panel.theme
                             destructive: true
@@ -323,6 +333,14 @@ Rectangle {
         }
     }
 
+    FileDialog {
+        id: relinkImageDialog
+        property string assetId
+        property bool vectorImage
+        title: "选择替换图片"
+        nameFilters: vectorImage ? ["SVG (*.svg)"] : ["图片 (*.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff)"]
+        onAccepted: if (!panel.controller.relinkImage(assetId, selectedFile, true)) panel.mediaError()
+    }
     FileDialog {
         id: relinkMediaDialog
         property string assetId

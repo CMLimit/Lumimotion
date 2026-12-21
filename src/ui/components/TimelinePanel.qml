@@ -23,6 +23,10 @@ Rectangle {
     property bool hasCanvasSelection: false
     function editEasing(layerId, propertyName, frame, exactTime = -1) { easingDialog.edit(layerId, propertyName, frame, exactTime) }
     EasingDialog { id: easingDialog; objectName: "propertyEasingDialog"; theme: panel.theme; controller: panel.controller }
+    KeyframeValueDialog { id: keyValueDialog; theme: panel.theme; controller: panel.controller }
+    function editKeyValue(id, name, label, frame, exactTime) {
+        keyValueDialog.edit(id, name, label, frame, exactTime)
+    }
     readonly property bool renaming: renameDialog.visible
     readonly property bool reordering: reorder.active || clipDrag.active || trimmingClip
     property bool trimmingClip: false
@@ -434,7 +438,7 @@ Rectangle {
                 readonly property var activeClip: clips.find(clip => clip.id === panel.controller.selectedId) ?? clips[0] ?? modelData
                 readonly property bool selected: panel.controller.selectedIds.includes(modelData.id)
                     || clips.some(clip => panel.controller.selectedIds.includes(clip.id))
-                readonly property bool tracksOpen: panel.expandedLayers[modelData.trackId] === true
+                readonly property bool tracksOpen: modelData.type !== "group" && panel.expandedLayers[modelData.trackId] === true
                 function collectMarqueeKeys(area, minimum, maximum, hits) {
                     for (let index = 0; index < propertyTracks.count; ++index) {
                         const item = propertyTracks.itemAt(index)
@@ -530,6 +534,16 @@ Rectangle {
                     Item {
                         id: clipTrack
                         Layout.fillWidth: true; Layout.fillHeight: true; clip: true
+                        Loader {
+                            anchors.fill: parent
+                            active: layerRow.trackType === "group"
+                            sourceComponent: GroupTrackCoverage {
+                                spans: layerRow.modelData.groupSummary?.spans ?? []
+                                viewStart: panel.visibleStartMs
+                                viewDuration: panel.visibleDurationMs
+                                accent: panel.theme.accent
+                            }
+                        }
                         Repeater {
                             model: layerRow.clipIds
                             delegate: Item {
@@ -563,8 +577,6 @@ Rectangle {
                         model: {
                             if (!layerRow.tracksOpen) return []
                             const clip = layerRow.activeClip
-                            if (clip.type === "group")
-                                return [["position", "组位置"], ["rotation", "组旋转"], ["uniformScale", "组等比缩放"]]
                             if (clip.type === "null")
                                 return [["position", "位置"], ["depth", "深度 Z"], ["rotation", "旋转"], ["uniformScale", "等比缩放"]]
                             if (clip.type === "camera")
@@ -573,6 +585,10 @@ Rectangle {
                                     ["fogStart", "雾起始距离"], ["fogRange", "雾过渡范围"], ["fog", "雾强度"], ["fogColor", "雾颜色"]]
                             const rows = clip.type === "audio" ? [] : [["position", "位置"], ["rotation", "旋转"],
                                 ["scale", "缩放（宽高）"], ["opacity", "不透明度"], ["depth", "深度 Z"]]
+                            if (clip.type === "text") {
+                                if (clip.autoTextBounds && !clip.propertyKeys.scale?.length) rows.splice(2, 1)
+                                rows.push(["fontSize", "字号"])
+                            }
                             if (clip.mediaHasAudio) rows.push(["volume", "音量"])
                             if (clip.hasEditableFill) rows.push(["fillColor", "填充颜色"])
                             if (clip.hasEditableStroke) rows.push(["strokeColor", "描边颜色"], ["strokeWidth", "描边粗细"])
@@ -618,7 +634,7 @@ Rectangle {
         x: panel.layerColumnWidth; y: layerList.y
         width: timelineDrop.width; height: layerList.height; z: 16
         list: layerList; timeline: panel
-        enabled: panel.keyframeEditingEnabled && !renameDialog.visible && !easingDialog.visible
+        enabled: panel.keyframeEditingEnabled && !renameDialog.visible && !easingDialog.visible && !keyValueDialog.visibleDialog
     }
     Rectangle {
         x: panel.layerColumnWidth + panel.xAtFrame(panel.controller.currentFrame, timelineDrop.width)

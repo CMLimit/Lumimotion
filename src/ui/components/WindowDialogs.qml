@@ -20,6 +20,10 @@ Item {
     Connections {
         target: dialogs.controller
         function onAutoSaveFailed() { errorDialog.open() }
+        function onEditRejected(message) {
+            rejectedLabel.text = message
+            rejectedDialog.open()
+        }
     }
 
     ProjectSettingsDialog {
@@ -33,6 +37,22 @@ Item {
         onCreationRequested: (width, height, fps, durationMs) => dialogs.owner.requestCreation(width, height, fps, durationMs)
     }
 
+    StyledDialog {
+        id: rejectedDialog
+        theme: dialogs.theme
+        parent: dialogs.owner.contentItem
+        anchors.centerIn: parent
+        modal: true
+        width: 380
+        title: "无法完成编辑"
+        standardButtons: Dialog.Ok
+        contentItem: Text {
+            id: rejectedLabel
+            textFormat: Text.PlainText
+            color: dialogs.theme.foreground
+            wrapMode: Text.Wrap
+        }
+    }
     FileDialog {
         id: openDialog; title: "打开工程"; nameFilters: ["动画工程 (*.luma)"]
         fileMode: FileDialog.OpenFile
